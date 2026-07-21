@@ -205,6 +205,23 @@ The official-data provider, scoring layer, and parcel-provider interface are sep
 
 ## Change log
 
+### 2026-07-21 — Population-level score calibration (`scoring.distribution.test.ts`)
+
+The archetype fixtures in `scoring.calibration.test.ts` pin four hand-authored parcels, one of which was authored to land near 50. That guards against anchor drift but cannot confirm the "50 = average parcel" claim, because the average fixture was chosen to be average. A new deterministic (seeded LCG) sampler scores a 600-parcel synthetic population across the realistic range of every scored input.
+
+**Result — the 25-per-sigma scale holds, with a caveat about correlation.** The sampler takes `rho`, how strongly a single latent "site badness" drives every axis:
+
+| rho | mean | sd | p10 | median | p90 | range |
+|---|---|---|---|---|---|---|
+| 0 (independent) | 52.6 | 8.6 | 41 | 53 | 64 | 29–75 |
+| 0.4 | 57.4 | 13.6 | 37 | 60 | 75 | 22–80 |
+| **0.7 (realistic)** | **56.4** | **22.5** | **21** | **64** | **82** | **10–85** |
+| 0.9 | 54.7 | 27.0 | 12 | 65 | 83 | 8–85 |
+
+- **Independent sampling is misleading and was nearly a false alarm.** At `rho=0` the sd collapses to 8.6, which would imply the 75+ band sits ~2.9σ out and is effectively unreachable. That is an artifact of the sampler, not the score: averaging 14 semi-independent weighted categories cancels variance by roughly 1/sqrt(k). Real constraints co-occur — floodplain land also tends to be wet, flat-draining, hydric, and poorly accessed. Under the correlated model the sd lands at 22.5, close to the documented `SCORE_STDEV` of 25.
+- **Open question — the median sits at 64, not 50.** Under the realistic model the distribution is left-skewed: a long bad tail pulls the mean to 56 while the bulk of parcels score in the low-to-mid 60s. Whether this means the score is generous depends on the sampler's marginal assumptions (how often real US land is 30% floodplain), which are estimates, not measured statistics. **Deliberately not "fixed" by retuning `SCORE_MEAN`** — that would fit the score to an invented population. Resolving it requires ground-truth parcels with known outcomes.
+- **Assertions are chosen to be robust to those assumptions.** The strongest is assumption-free: Spearman rank correlation between latent constraint severity and score must be ≤ −0.85, so a more constrained parcel always scores lower whatever the marginals. Mean is bounded to 45–60 (wider than the archetype test's ±5, on purpose), sd to 15–30, plus a seed-stability check.
+
 ### 2026-07-13 — Standard-deviation score scaling
 
 - **The final score is now a standardized position on a normal-style curve.** The raw weighted quality score is mapped by `standardizeScore` = `clamp(50 + 25·(raw − 50)/18)`: 50 = mean parcel, every 25 points = one standard deviation, so +1σ→75, +2σ→100, −1σ→25, −2σ→0. The scale deliberately spans ±2σ (~95% of parcels) and clamps beyond, making the ranking "more forgiving / more punishing" per the request. Output is continuous (e.g. +0.56σ → 64), not snapped to the σ marks. `SCORE_MEAN`/`SCORE_STDEV` are exported, documented modeling constants calibrated against the archetype fixtures.
