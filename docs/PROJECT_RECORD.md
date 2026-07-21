@@ -25,7 +25,7 @@ The first working version must let a user:
 
 The score uses an agreed **hybrid gate + weighted score** model. First, hard gates screen for conditions serious enough to send the parcel straight to manual diligence. Then a 14-category weighted score ranks the survivors.
 
-**Score calibration:** the per-category anchors keep 50 as an average parcel (0–25 verified hard problem; 25–45 meaningful constraint; clean screens 55–70; one-sided risk screens top out in the 60s). The weighted average of those categories (the "raw weighted quality") is then **standardized (2026-07-13)** onto a normal-style curve where 50 is the mean and every 25 points is one standard deviation: +1σ→75, +2σ→100, −1σ→25, −2σ→0, clamped at ±2σ (`SCORE_MEAN` 50, `SCORE_STDEV` 18 in `scoring.ts`). Output stays continuous (e.g. +0.56σ → 64). This spreads the practical range so a clearly-above-average parcel reaches the mid-to-high 70s and a clearly-poor one falls to the teens, per the "more forgiving / more punishing" ranking intent. σ is a modeled parameter calibrated against the archetype fixtures, an explicit assumption rather than a live parcel census.
+**Score calibration (rewritten 2026-07-21):** the per-category anchors are unchanged (0–25 verified hard problem; 25–45 meaningful constraint; clean screens 55–70; one-sided risk screens top out in the 60s). Those categories now combine by **weighted geometric mean**, and the result maps onto an **absolute** 0–100 scale anchored to the curves themselves: `SCORE_CEILING` 92 is a parcel at the top of every curve, `SCORE_FLOOR` 13 one at the bottom of all of them. A score therefore depends only on the parcel, not on a modeled population, and 100 stays a ceiling rather than a common outcome. See the 2026-07-21 change-log entry for why the previous σ-based scale was replaced.
 
 ### Hard gates (any one → "Manual diligence required" verdict, no numeric rank)
 
@@ -63,14 +63,16 @@ Net developable acreage owns the *quantity* question (how much usable land survi
 - **Regional hazards** are now a weighted category (above), not a score modifier. Clean screen ≈ 62; worst combined exposure ≈ 12.
 - **Confidence penalty:** 0 to −10 scaled by the total category *weight* with no source at all (≈1 point per 5 unscored weight points), so a missing high-weight category costs more than a missing low-weight one.
 
-### Verdict bands (evaluated on the standardized final score, 2026-07-13)
+### Verdict bands (evaluated on the absolute final score, 2026-07-21)
 
-| Score | Verdict | On the curve |
+Thresholds are derived from what the raw geometric mean means, then mapped through `scaleToAbsolute` — not fitted to a percentile of any population, which is what let the old bands drift as the assumed mean moved.
+
+| Score | Verdict | Raw geometric mean |
 | --- | --- | --- |
-| 75–100 | Strong shortlist candidate | ≥ +1σ |
-| 50–74 | Viable — needs targeted diligence | mean to +1σ |
-| 38–49 | Challenged — only if pricing/assemblage is exceptional | ≈ −0.5σ to mean |
-| Below 38 | Low priority / likely reject | below ≈ −0.5σ |
+| 66–100 | Strong shortlist candidate | ≥ 65 — affirmatively good across most categories |
+| 47–65 | Viable — needs targeted diligence | ≥ 50 — mixed, nothing disqualifying |
+| 34–46 | Challenged — only if pricing/assemblage is exceptional | ≥ 40 — materially constrained |
+| Below 34 | Low priority / likely reject | < 40 |
 | Any hard gate triggered | Manual diligence required | — |
 | Less than 50% weighted evidence | Not enough verified data; no numeric score | — |
 
@@ -204,6 +206,29 @@ The official-data provider, scoring layer, and parcel-provider interface are sep
 13. ~~Normalize and persist development-relevant assessor parcel attributes.~~ **Done: rich facts from FL/CT/MT/NY and all eight Texas county parcel sources, dedicated explorer/report surfaces, privacy filtering, scoring use for parcel zoning/utilities/frontage, unit contracts, live schema checks, and E2E persistence coverage.**
 
 ## Change log
+
+### 2026-07-21 — Absolute 0–100 scale + geometric aggregation (SCORING_VERSION 3)
+
+Replaces the σ-based standardized scale. Two independent changes, researched before implementing.
+
+**1. Aggregation is now a weighted geometric mean.** The arithmetic mean assumed perfect substitutability: a parcel in a regulatory floodway scored **92** as long as the other thirteen categories were strong, because good market data could buy off a fatal physical constraint. Under the geometric mean the same parcel scores **69**; a power mean at p=−0.5 would give 34. This is the standard remedy for the problem — the UN moved the HDI to a geometric mean in 2010 for exactly this reason, so that a high income index could no longer mask a health index at its minimum. Scores are floored at 1 before the log so a single 0 cannot annihilate the result; genuine disqualifiers are the hard gates' job.
+
+**2. The scale is absolute, anchored to the curves.** `standardizeScore` mapped raw onto `50 + 25·(raw − 50)/18`, assuming the raw population had mean 50 and sd 18. **The measured raw mean was 56.5, sd 16.1.** That 6.5-point error, multiplied by 1.39, inflated every score by roughly nine points and piled ~24% of parcels into 80–89 while *nothing* reached 90 — the top of the range was simultaneously crowded and unreachable. `scaleToAbsolute` maps raw onto `SCORE_FLOOR` 13 → 0 and `SCORE_CEILING` 92 → 100, both derived from the category curves rather than from a modeled population. A parcel's score now depends only on that parcel.
+
+**What the research established.** Simulated 4,000-parcel populations across five aggregation rules and four scale designs:
+
+- **Aggregation does not control the distribution.** Switching arithmetic → geometric → power-mean moves the population mean by 1.4 points and the sd by 1.3. It controls *substitutability* (92 → 69 → 34 on the one-fatal-flaw case) and nothing else. Choosing it for distribution reasons would have been a mistake.
+- **The category curves and the final transform control the distribution.** Curves that award full marks for a clean axis produce mean 64 / p90 90; curves that reserve the top for affirmative strength produce mean 50 / p90 71 under the *same* aggregation. The existing curves already reserve the top (a clean floodplain scores 68, not 100), so the fault was entirely in the transform.
+- **Absolute meaning and guaranteed spread are in tension.** A pure percentile transform is uniform by construction (largest 10-point bucket 14.7%, near the 10% floor) but 100 would mean "best in the current set" and would move as sites are added. Every fixed anchor clusters somewhere at ~24–30%, because land genuinely is dense in the middle. Absolute meaning was chosen; the residual clustering sits at 70–79 and the 80–100 range is now empty for ordinary land.
+
+**Resulting distribution** (sampled population, correlated constraints): mean 50.3, sd 21.3, p10 16, median 56, p90 74, max 77, with **0% in 80–89** where ~24% used to sit.
+
+**Verdict bands** re-derived from raw-score meaning rather than population percentiles: 75/50/38 → **66/47/34**.
+
+**Guardrails added.** `scoring.anchors.test.ts` recomputes `SCORE_FLOOR`/`SCORE_CEILING` from the per-curve best and worst values and fails if a curve moves out from under them — the exact failure mode that produced the old constants, which were never checked against what the curves emit. It also asserts that an unbalanced profile scores *below* a balanced one of equal arithmetic mean. `scoring.distribution.test.ts` now asserts the top of the scale stays hard to reach (p90 ≤ 85, max < ceiling) and that no single 10-point band holds more than 30% of the population.
+
+**Caveat.** Every distribution figure above comes from a synthetic population whose marginals are estimates of how often real land is constrained, not measured statistics. The substitutability results are robust — they are properties of the aggregation, independent of the population. The distribution results are only as good as those assumptions. `npm run calibrate` against real judged parcels remains the way to settle them.
+
 
 ### 2026-07-21 — Ground-truth calibration harness (`npm run calibrate`)
 

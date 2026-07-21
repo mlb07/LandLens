@@ -24,8 +24,9 @@ npm run calibrate -- <portfolio-export.csv> <ground-truth.csv> # check scores ag
 
 ## Checking the score against your own judgment
 
-The score is calibrated so 50 is an average parcel, but that calibration is
-derived from the model, not from outcomes. `npm run calibrate` compares
+The score is an absolute scale — 100 is a parcel at the top of every category
+this screen can verify — but where real land falls on it is derived from the
+model, not from outcomes. `npm run calibrate` compares
 LandLens scores against parcels *you* have rated, which is the only way to
 find out whether the number means anything for the land you actually look at.
 
@@ -74,7 +75,7 @@ VITE_DATA_PROXY_URL=https://data.example.com/api/data npm run build
 - Nineteen progressive official/local observations spanning FEMA, USGS, Census, USFWS, USDA, EPA, FCC reference context, PAD-US, BTS rail, regional hazards, zoning, utilities, easements, and authority resolution
 - Parcel-wide overlays: FEMA floodplain %, NWI wetland %, USGS slope stats, NRCS hydric/severe-soil %, USGS-3DEP parcel drainage, local easement/ROW intersection, EPA FRS contamination, USFWS critical habitat, and intended-use-aware perimeter setbacks
 - Exact screening buildable envelope: floodway, wetlands, interpolated slope over 20%, mapped easement/ROW polygons, and setbacks are unioned cell-by-cell on one deterministic parcel grid so overlaps count once. Soil shares and title-only easement flags are visibly separated as non-spatial aggregate adjustments
-- Hybrid gate + 14-category weighted feasibility score, calibrated so 50 is an average parcel: clean screens score near-average, 75+ requires affirmative verified strength, with hard-gate manual-diligence routing, a weighted regional-hazards category (sea-level rise, wildfire, radon), and a weight-scaled confidence penalty
+- Hybrid gate + 14-category feasibility score on an **absolute 0–100 scale**: 100 is a parcel sitting at the top of every category curve, 0 one at the bottom of all of them, so a score means the same thing in every session rather than a position in a modeled population. Categories combine by **weighted geometric mean**, so one weak axis drags the result instead of being averaged away by strong ones — reaching the top requires being good everywhere. Hard-gate manual-diligence routing, a weighted regional-hazards category (sea-level rise, wildfire, radon), and a weight-scaled confidence penalty
 - All 14 scoring categories wired to data sources — no fabricated values, no neutral fallbacks
 - Cost of buildable land: price per net-developable acre (falls back to gross acres) with a comparison to the assessor's land value — surfaced in the analysis, the report, the portfolio comparison, and CSV/GeoJSON exports
 - Resilient by design: React error boundaries isolate a failure to a single region (map, analysis, report, or portfolio) instead of white-screening, with automatic recovery on navigation; a single corrupt saved record can never take down the whole portfolio; and a full browser-storage quota is reported to the user (with a proactive near-limit warning) instead of silently dropping the save

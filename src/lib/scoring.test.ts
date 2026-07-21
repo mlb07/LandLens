@@ -52,15 +52,16 @@ describe('analyzeSite — basic scenarios', () => {
     expect(result.verdict).toBe('Not enough verified data')
   })
 
-  it('lifts strong point-level evidence into the strong band on the standardized curve', () => {
+  it('lifts strong point-level evidence into the strong band', () => {
     // GOOD_INPUTS is a genuinely strong parcel (by-right zoning, sourced water
     // + sewer, close road, flat, clean flood/wetland/contamination, hot
-    // market). Its raw weighted quality (~69) stands ~1σ above the mean, so on
-    // the standardized curve it lands in the strong band (~75+).
+    // market). On the absolute scale it sits well up the range but short of
+    // the ceiling, because point-level evidence alone cannot put every
+    // category at the top of its curve.
     const result = analyzeSite(COORDS, GOOD_INPUTS, fullOfficial)
     expect(result.finalScore).not.toBeNull()
-    expect(result.finalScore!).toBeGreaterThanOrEqual(72)
-    expect(result.finalScore!).toBeLessThanOrEqual(88)
+    expect(result.finalScore!).toBeGreaterThanOrEqual(66)
+    expect(result.finalScore!).toBeLessThanOrEqual(85)
     expect(result.verdict).toContain('Strong')
   })
 
