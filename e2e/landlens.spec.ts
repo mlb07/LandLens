@@ -48,7 +48,7 @@ test('saves a site, compares it, and opens its report', async ({ page }) => {
   await expect(page.getByRole('button', { name: /Map explorer/i })).toBeVisible()
 
   await page.getByRole('button', { name: /Site inputs/i }).click()
-  await expect(page.getByText('50/50 states', { exact: true })).toBeVisible()
+  await expect(page.getByText('34 statewide · 16 county-only', { exact: true })).toBeVisible()
   await expect(page.getByText('Official parcel facts', { exact: true })).toBeVisible()
   await expect(page.getByText('$1,500,000', { exact: true })).toBeVisible()
   await expect(page.getByText('Local development profile', { exact: true })).toBeVisible()

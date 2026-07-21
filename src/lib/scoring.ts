@@ -7,7 +7,7 @@ import { assessJurisdictionProposedUse } from '../data/jurisdictions/registry'
 // Bumped whenever the scoring scale, weights, or category curves change in a
 // way that makes previously saved scores incomparable. Saved sites carrying an
 // older (or missing) version are flagged as outdated in the portfolio view.
-export const SCORING_VERSION = 2
+export const SCORING_VERSION = 3
 
 // Core weighted categories — weights sum to 100. See docs/PROJECT_RECORD.md.
 //
@@ -75,19 +75,34 @@ const MIN_VIABLE_ACRES: Record<IntendedUse, number> = {
 // ends, which is the intended "more forgiving / more punishing" ranking. The
 // output stays continuous (e.g. +0.56σ → 64), not snapped to the σ marks.
 //
-// SCORE_MEAN / SCORE_STDEV are modeled population parameters for the raw
-// weighted score. They are calibrated against the archetype fixtures in
-// scoring.calibration.test.ts, not measured from a live parcel census, so they
-// are an explicit modeling assumption — documented here rather than hidden.
-export const SCORE_MEAN = 50
-export const SCORE_STDEV = 18
+// Absolute scale endpoints for the raw weighted geometric mean.
+//
+// These are NOT population statistics. SCORE_CEILING is the raw score of a
+// parcel sitting at the affirmative top of every category curve — the best
+// site this data can verify — and SCORE_FLOOR is the raw score of one sitting
+// at the bottom of all of them. Both are derived from the curves in this file
+// (see scoring.anchors.test.ts, which recomputes them and fails if a curve
+// changes underneath these constants).
+//
+// The previous scale standardized against an assumed population mean of 50
+// and sd of 18. The measured raw mean was 56.5, so every score was pushed up
+// roughly nine points, piling ~24% of parcels into 80-89 while nothing reached
+// 90. Anchoring to the curves instead makes 100 mean a fixed thing — "as good
+// as this screen can confirm" — rather than a moving position in a modeled
+// population.
+export const SCORE_FLOOR = 13
+export const SCORE_CEILING = 92
 
-// Bands operate on the standardized final score. 75 = +1σ (top ~16%),
-// 50 = average, 38 ≈ −0.5σ, below that a likely reject.
+// Bands are derived from what the RAW geometric mean means, then mapped
+// through scaleToAbsolute — not fitted to a percentile of any population,
+// which is what made the old bands drift as the assumed mean moved.
+//   raw 65 (affirmatively good across most categories) -> 66
+//   raw 50 (mixed, nothing disqualifying)              -> 47
+//   raw 40 (materially constrained)                    -> 34
 const VERDICT_BANDS: Array<{ min: number; verdict: string; tone: VerdictTone }> = [
-  { min: 75, verdict: 'Strong shortlist candidate', tone: 'strong' },
-  { min: 50, verdict: 'Viable — needs targeted diligence', tone: 'interesting' },
-  { min: 38, verdict: 'Challenged — only if pricing/assemblage is exceptional', tone: 'research' },
+  { min: 66, verdict: 'Strong shortlist candidate', tone: 'strong' },
+  { min: 47, verdict: 'Viable — needs targeted diligence', tone: 'interesting' },
+  { min: 34, verdict: 'Challenged — only if pricing/assemblage is exceptional', tone: 'research' },
   { min: 0, verdict: 'Low priority / likely reject', tone: 'weak' },
 ]
 
@@ -95,10 +110,11 @@ function clamp(value: number) {
   return Math.max(0, Math.min(100, Math.round(value)))
 }
 
-// Map the raw weighted quality score onto the standardized 0–100 curve
-// (50 = mean, 25 = one standard deviation). Continuous, then clamped to ±2σ.
-function standardizeScore(raw: number): number {
-  return clamp(50 + 25 * (raw - SCORE_MEAN) / SCORE_STDEV)
+// Map the raw weighted geometric mean onto the absolute 0–100 scale, where
+// 100 is the ceiling parcel and 0 the floor parcel. A given parcel's score now
+// depends only on that parcel, so it is comparable across sessions and users.
+function scaleToAbsolute(raw: number): number {
+  return clamp(100 * (raw - SCORE_FLOOR) / (SCORE_CEILING - SCORE_FLOOR))
 }
 
 function missingMetric(category: ScoreCategory, detail: string, provenance?: MetricResult['provenance']): MetricResult {
@@ -1021,11 +1037,23 @@ export function analyzeSite(_coordinates: Coordinates, inputs: SiteInputs, offic
   const scoredWeight = scoredMetrics.reduce((total, metric) => total + metric.weight, 0)
   const evidenceCoverage: 'partial' | 'full' = scoredWeight >= 75 ? 'full' : 'partial'
 
-  // Weighted raw score over scored categories only, normalized to 100.
-  // (Σ score×weight ÷ Σ weight — dividing by scoredWeight/100 inflated the
-  // result 100× and clamp() pinned every raw score at 100.)
+  // Weighted GEOMETRIC mean over scored categories only.
+  //
+  // An arithmetic mean assumes perfect substitutability: a parcel in a
+  // regulatory floodway scored 92 as long as the other thirteen categories
+  // were strong, because good market data could buy off a fatal physical
+  // constraint. Land does not trade off that way. The geometric mean is the
+  // standard remedy (the UN moved HDI to it in 2010 for exactly this reason):
+  // a weak axis drags the whole result, so reaching the top of the scale
+  // requires being good at everything rather than good on average.
+  //
+  // Scores are floored at 1 before the log so a single 0 cannot annihilate
+  // the result — genuine disqualifiers are the hard gates' job, not the
+  // aggregate's.
   const rawScore: number | null = scoredWeight >= 50
-    ? clamp(scoredMetrics.reduce((total, metric) => total + metric.score * metric.weight, 0) / scoredWeight)
+    ? clamp(Math.exp(
+      scoredMetrics.reduce((total, metric) => total + metric.weight * Math.log(Math.max(1, metric.score)), 0) / scoredWeight,
+    ))
     : null
 
   // Confidence penalty: 0 to -10 scaled by the total category weight that has
@@ -1034,13 +1062,13 @@ export function analyzeSite(_coordinates: Coordinates, inputs: SiteInputs, offic
   const unknownCount = Object.values(metrics).filter((metric) => metric.status === 'unknown').length
   const confidencePenalty = Math.min(10, Math.round((100 - scoredWeight) / 5))
 
-  // Final score standardizes the raw weighted quality onto the 50-mean /
-  // 25-per-σ curve, then applies the confidence penalty — but only when there
+  // Final score maps the raw weighted quality onto the absolute 0-100 scale,
+  // then applies the confidence penalty — but only when there
   // is enough weighted evidence. A gated site keeps its computed score for
   // transparency but the verdict is "Manual diligence required".
   let finalScore: number | null = null
   if (rawScore !== null) {
-    finalScore = clamp(standardizeScore(rawScore) - confidencePenalty)
+    finalScore = clamp(scaleToAbsolute(rawScore) - confidencePenalty)
   }
 
   // Confidence: separate from the score, reflects how much is verified.

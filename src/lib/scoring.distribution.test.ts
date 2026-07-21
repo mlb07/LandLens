@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { analyzeSite } from './scoring'
+import { analyzeSite, SCORE_CEILING } from './scoring'
 import { EMPTY_SITE_INPUTS } from '../types/site'
 import type { ParcelSelection } from '../types/site'
 import type { OfficialSiteData } from '../data/officialDataProvider'
@@ -15,10 +15,9 @@ import type { RegionalHazardData } from '../data/regionalHazardProvider'
  * the "average" fixture was chosen to be average.
  *
  * This file samples a synthetic population across the realistic range of every
- * scored input and asserts the resulting distribution is centered near 50 with
- * a spread consistent with the documented 25-points-per-sigma scale. It is
- * deterministic: a seeded LCG, so a regression is reproducible rather than
- * flaky.
+ * scored input and asserts the resulting distribution stays spread across the
+ * absolute scale rather than piling into one band. It is deterministic: a
+ * seeded LCG, so a regression is reproducible rather than flaky.
  *
  * The population is a uniform-ish sample of the input space, not a survey of
  * real US parcels. It answers "is the transfer function centered?", not "does
@@ -207,7 +206,7 @@ function scorePopulation(size: number, seed: number, rho = 0.7) {
   const pct = (p: number) => sorted[Math.min(n - 1, Math.floor((p / 100) * n))]
   return {
     n, gated, mean, sd, median: pct(50), p10: pct(10), p90: pct(90),
-    min: sorted[0], max: sorted[n - 1], rankCorrelation: spearman(badness, scores),
+    min: sorted[0], max: sorted[n - 1], all: sorted, rankCorrelation: spearman(badness, scores),
   }
 }
 
@@ -231,22 +230,30 @@ describe('score calibration — sampled population', () => {
     expect(stats.rankCorrelation).toBeLessThanOrEqual(-0.85)
   })
 
-  it('keeps the population mean near 50', () => {
-    // Wider than the archetype test's ±5 on purpose. The exact centre depends
-    // on this file's marginal assumptions (how often real land is 30%
-    // floodplain), which are estimates, not measured US land statistics. This
-    // band catches genuine drift without implying the marginals are truth.
-    expect(stats.mean).toBeGreaterThanOrEqual(45)
-    expect(stats.mean).toBeLessThanOrEqual(60)
+  it('leaves the top of the scale genuinely hard to reach', () => {
+    // The point of anchoring 100 to the curve ceiling. Under the old z-score
+    // scale ~24% of parcels landed in 80-89 and none reached 90, so the top
+    // of the range was simultaneously crowded and unreachable. Ordinary land
+    // should now sit below it.
+    expect(stats.p90).toBeLessThanOrEqual(85)
+    expect(stats.max).toBeLessThan(SCORE_CEILING)
   })
 
-  it('spreads scores consistently with the documented 25-per-sigma scale', () => {
-    // At rho=0 the sd collapses to ~8.5 — averaging 14 semi-independent
-    // categories cancels variance by roughly 1/sqrt(k). That is a property of
-    // the sampler, not of the score: real constraints co-occur. Under the
-    // correlated model the sd lands near the documented 25.
+  it('does not pile the population into any single band', () => {
+    const buckets = new Array(10).fill(0)
+    for (const score of stats.all) buckets[Math.min(9, Math.floor(score / 10))] += 1
+    const largest = Math.max(...buckets) / stats.all.length
+    // A perfectly uniform spread would be 10% per bucket; only a percentile
+    // transform achieves that, and it would cost the fixed meaning of 100.
+    // This bounds how lumpy an absolute scale is allowed to get.
+    expect(largest).toBeLessThan(0.3)
+  })
+
+  it('spreads more when constraints co-occur than when they are independent', () => {
+    // At rho=0 the sd collapses — averaging 14 semi-independent categories
+    // cancels variance by roughly 1/sqrt(k). That is a property of the
+    // sampler, not the score: real constraints co-occur.
     expect(stats.sd).toBeGreaterThanOrEqual(15)
-    expect(stats.sd).toBeLessThanOrEqual(30)
     expect(scorePopulation(600, 20260721, 0).sd).toBeLessThan(stats.sd)
   })
 

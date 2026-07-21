@@ -194,9 +194,13 @@ describe('score calibration — distribution across archetypes', () => {
     expect(average.finalScore!).toBeLessThanOrEqual(55)
   })
 
-  it('a constrained parcel scores in the high 30s to mid 40s', () => {
-    expect(constrained.finalScore!).toBeGreaterThanOrEqual(33)
-    expect(constrained.finalScore!).toBeLessThanOrEqual(45)
+  it('a constrained parcel lands in the low 30s', () => {
+    // Lower than under the old arithmetic mean, and deliberately so: this
+    // parcel is weak on several axes at once (30% SFHA, 15% wetlands, 12%
+    // slope, no stormwater outfall, an easement bite). An arithmetic mean let
+    // its healthy categories average those away; the geometric mean does not.
+    expect(constrained.finalScore!).toBeGreaterThanOrEqual(25)
+    expect(constrained.finalScore!).toBeLessThanOrEqual(40)
   })
 
   it('a poor parcel scores below 30', () => {
@@ -210,8 +214,8 @@ describe('score calibration — distribution across archetypes', () => {
     expect(constrained.finalScore!).toBeGreaterThan(poor.finalScore! + 5)
   })
 
-  it('produces continuous scores, not just the standard-deviation marks', () => {
-    // The constrained parcel (33–45) can never coincide with a σ mark, so its
+  it('produces continuous scores, not just round band thresholds', () => {
+    // The constrained parcel (25–40) can never coincide with a band edge, so its
     // score demonstrates that the scale yields in-between values (e.g. 41),
     // not only 0 / 25 / 50 / 75 / 100.
     expect([0, 25, 50, 75, 100]).not.toContain(constrained.finalScore)
