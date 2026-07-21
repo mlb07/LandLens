@@ -1,0 +1,13 @@
+name,rating,notes
+# Rate each parcel 1-5 on how good the LAND is for your intended use:
+#   5 = excellent, the kind of site you would move on
+#   4 = good
+#   3 = typical / average parcel  <- rate at least 3 of these; they test the "50 = average" claim
+#   2 = poor
+#   1 = bad, you would walk away
+# Rate BEFORE looking at LandLens scores, or this measures your memory instead of the model.
+# "name" must match the name column in the exported portfolio CSV exactly.
+# Delete these comment lines and the examples below, then add your own parcels.
+Example Creek Tract,4,flat with highway frontage
+Example Bottomland 40,2,most of it is in the floodway
+Example County Rd Parcel,3,unremarkable, would need a survey

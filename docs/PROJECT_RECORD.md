@@ -205,6 +205,16 @@ The official-data provider, scoring layer, and parcel-provider interface are sep
 
 ## Change log
 
+### 2026-07-21 — Ground-truth calibration harness (`npm run calibrate`)
+
+The median-64 question below cannot be settled from inside the codebase — it needs real parcels a human has judged. `scripts/calibrate-against-ground-truth.mjs` joins an exported portfolio CSV against a hand-rated ground-truth CSV (1–5, where 3 = typical) on the `name` column and reports:
+
+- **Spearman rank correlation** between the human rating and `final_score`. This is the primary output: ordering is what matters for shortlisting, and it is invariant to where the mean sits.
+- **Where "typical" parcels land.** The median score of the parcels rated 3, and its offset from 50 — the direct test of the mean-50 claim. Offsets beyond ±5 name `SCORE_MEAN` as the lever but warn that a sample of parcels the user was interested in is biased upward, so the sample must span bad land before retuning.
+- **Biggest disagreements by rank percentile, not by value.** Mapping a 1–5 rating onto 0–100 would flag every 1 and every 5 as a disagreement when the real cause is that the two scales have different shapes; percentile gap is scale-free.
+
+Hard-gated rows are excluded (no numeric score) and reported separately rather than silently dropped, and fewer than 8 usable parcels prints a warning that the correlation is not yet meaningful. Real ratings and exports are gitignored — they are deal information, not sample data; only the template is tracked.
+
 ### 2026-07-21 — Population-level score calibration (`scoring.distribution.test.ts`)
 
 The archetype fixtures in `scoring.calibration.test.ts` pin four hand-authored parcels, one of which was authored to land near 50. That guards against anchor drift but cannot confirm the "50 = average parcel" claim, because the average fixture was chosen to be average. A new deterministic (seeded LCG) sampler scores a 600-parcel synthetic population across the realistic range of every scored input.
