@@ -32,15 +32,30 @@ find out whether the number means anything for the land you actually look at.
 1. Batch-screen 20–30 parcels you can judge yourself — good, average, and bad
    land, not just sites you liked — through the saved-sites CSV screen.
 2. Export the portfolio CSV.
-3. Copy `calibration/ground-truth.template.csv`, and rate each parcel 1–5
-   (3 = typical). **Rate before looking at the scores**, or you are measuring
-   your memory of the scores rather than the model.
-4. Run `npm run calibrate -- portfolio.csv your-ratings.csv`.
+3. Copy `calibration/ground-truth.template.csv` and **rank** the parcels best
+   to worst, 1..N with no ties. Mark at least three as `typical`. **Rank before
+   looking at the scores**, or you are measuring your memory of the scores
+   rather than the model.
+4. Run `npm run calibrate -- portfolio.csv your-ranking.csv`.
 
-It reports rank agreement (Spearman ρ — above ~0.7 means LandLens orders land
-the way you do, which is what matters for shortlisting), where your "typical"
-parcels actually score, and the parcels where the two of you disagree most, by
-rank position. Your own ratings and exports stay untracked by git.
+Ranking is preferred over grading because it carries more ordering information
+per parcel and does not drift — "is this one better than that one" stays
+consistent in a way that "is this a 4" does not. If ranking N parcels is too
+tedious, supply a `rating` column instead (any scale, higher = better).
+
+It reports **Kendall τ-b** (the headline number — above ~0.7 means LandLens
+orders land the way you do, which is what matters for shortlisting), Spearman ρ
+alongside it, where your `typical` parcels actually score, and the parcels
+where the two of you disagree most, by rank percentile.
+
+τ-b leads because coarse grades create ties, and ties cap ρ below 1.0 — with
+grades against continuous scores, ρ = 0.95 can *be* perfect agreement. The tool
+prints ρ's ceiling whenever ties bind, so a good result is never misread as a
+mediocre one. `typical` is a separate column from the grade on purpose: a
+correctly ordered list can still sit entirely too high, and only those parcels
+test where the centre is.
+
+Your own rankings and exports stay untracked by git.
 
 ## Production data proxy
 

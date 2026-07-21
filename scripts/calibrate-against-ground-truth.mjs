@@ -88,6 +88,45 @@ function spearman(pairs) {
   return dx === 0 || dy === 0 ? NaN : num / Math.sqrt(dx * dy)
 }
 
+/**
+ * Kendall tau-b: the tie-corrected rank correlation.
+ *
+ * Preferred over Spearman whenever the human input is coarse. Ties do not bias
+ * Spearman, but they cap it — with 25 parcels bucketed into 5 levels, perfect
+ * agreement cannot reach 1.0, so judging it against a fixed "0.7 is good"
+ * threshold compares against a ceiling that is not 1. tau-b divides out the
+ * tie structure, so its scale means the same thing however coarse the input.
+ */
+function kendallTauB(pairs) {
+  let concordant = 0, discordant = 0, tiedHuman = 0, tiedModel = 0
+  for (let i = 0; i < pairs.length; i += 1) {
+    for (let j = i + 1; j < pairs.length; j += 1) {
+      const dh = Math.sign(pairs[i].human - pairs[j].human)
+      const dm = Math.sign(pairs[i].model - pairs[j].model)
+      if (dh === 0 && dm === 0) continue
+      if (dh === 0) { tiedHuman += 1; continue }
+      if (dm === 0) { tiedModel += 1; continue }
+      if (dh === dm) concordant += 1; else discordant += 1
+    }
+  }
+  const denom = Math.sqrt((concordant + discordant + tiedHuman) * (concordant + discordant + tiedModel))
+  return denom === 0 ? NaN : (concordant - discordant) / denom
+}
+
+/**
+ * Largest Spearman achievable given the tie structure of BOTH series.
+ *
+ * Sorting each side independently and pairing elementwise is the best possible
+ * monotone alignment, so its rho is the ceiling. Computing this against a
+ * tie-free comparator instead would understate it: when the scores happen to
+ * tie in the same places the grades do, 1.0 really is reachable.
+ */
+function spearmanCeiling(pairs) {
+  const humans = pairs.map((p) => p.human).sort((a, b) => a - b)
+  const models = pairs.map((p) => p.model).sort((a, b) => a - b)
+  return spearman(humans.map((human, index) => ({ human, model: models[index] })))
+}
+
 function describe(values) {
   const sorted = values.slice().sort((a, b) => a - b)
   const n = sorted.length
@@ -108,8 +147,20 @@ const portfolio = parseCsv(readFileSync(portfolioPath, 'utf8'))
 const truth = parseCsv(readFileSync(truthPath, 'utf8'))
 
 if (!portfolio.length) { console.error(`No rows in ${portfolioPath}`); process.exit(2) }
-if (truth.length && !('rating' in truth[0])) {
-  console.error(`${truthPath} needs a "rating" column (1-5, where 3 = typical parcel).`)
+
+// Two accepted instruments, measuring different things:
+//   `rank`   — a total order, 1 = best. No ties, so it carries the most
+//              ordering information per parcel judged. Preferred.
+//   `rating` — a coarse absolute grade. Easier to fill in and extensible one
+//              parcel at a time, but ties cost rank resolution.
+// `typical` is a separate yes/no column because "is 50 the average parcel" is
+// a question about the centre, not about the midpoint of whatever grading
+// scale happened to be used.
+const usesRank = truth.length > 0 && 'rank' in truth[0]
+const usesRating = truth.length > 0 && 'rating' in truth[0]
+if (!usesRank && !usesRating) {
+  console.error(`${truthPath} needs a "rank" column (1 = best) or a "rating" column (higher = better).`)
+  console.error('See calibration/ground-truth.template.csv.')
   process.exit(2)
 }
 
@@ -127,9 +178,14 @@ for (const row of truth) {
   if (!site) { unmatched.push(row.name); continue }
   if (String(site.gated_to_manual).toLowerCase() === 'true') { gated.push(row.name); continue }
   const model = Number(site.final_score)
-  const human = Number(row.rating)
+  // Negate rank so higher always means better land, whichever instrument.
+  const human = usesRank ? -Number(row.rank) : Number(row.rating)
   if (!Number.isFinite(model) || !Number.isFinite(human)) { unmatched.push(row.name); continue }
-  matched.push({ name: row.name, model, human, verdict: site.verdict, notes: row.notes ?? '' })
+  const typicalFlag = (row.typical ?? '').toLowerCase()
+  const typical = ['y', 'yes', 'true', '1'].includes(typicalFlag)
+    // Fall back to the midpoint only for an unflagged 1-5 rating file.
+    || (!('typical' in (truth[0] ?? {})) && usesRating && !usesRank && Number(row.rating) === 3)
+  matched.push({ name: row.name, model, human, typical, verdict: site.verdict, notes: row.notes ?? '' })
 }
 
 console.log(`\nGround-truth calibration — ${matched.length} of ${truth.length} rated parcels matched\n`)
@@ -145,24 +201,37 @@ if (matched.length === 0) process.exit(1)
 const stats = describe(matched.map((m) => m.model))
 const rho = spearman(matched)
 
+const tau = kendallTauB(matched)
+const ceiling = spearmanCeiling(matched)
+
 console.log('\n── Rank agreement ─────────────────────────────────────────')
-console.log(`  Spearman rho (your rating vs LandLens score): ${Number.isNaN(rho) ? 'n/a — ratings have no spread' : rho.toFixed(2)}`)
+console.log(`  Instrument: ${usesRank ? 'rank (total order)' : 'rating (coarse grades)'}`)
+console.log(`  Kendall tau-b: ${Number.isNaN(tau) ? 'n/a — your judgments have no spread' : tau.toFixed(2)}   <- read this one`)
+console.log(`  Spearman rho:  ${Number.isNaN(rho) ? 'n/a' : rho.toFixed(2)}${ceiling < 0.995 ? ` (ceiling ${ceiling.toFixed(2)} given your ties)` : ''}`)
 console.log('  Above ~0.7 means LandLens orders land the way you do, which is')
 console.log('  the property that actually matters for shortlisting.')
+if (ceiling < 0.95) {
+  console.log(`  Your grades tie heavily, so rho cannot exceed ${ceiling.toFixed(2)} even with`)
+  console.log('  perfect agreement. tau-b corrects for that; judge by tau-b, or')
+  console.log('  switch to a "rank" column for a tie-free total order.')
+}
 
 console.log('\n── Where the scores land ──────────────────────────────────')
 console.log(`  mean ${stats.mean.toFixed(1)}  median ${stats.median}  sd ${stats.sd.toFixed(1)}`)
 console.log(`  p10 ${stats.p10}  p90 ${stats.p90}  range ${stats.min}-${stats.max}`)
 
 // The open question: does a parcel you consider typical actually score ~50?
-const typical = matched.filter((m) => m.human === 3)
+const typical = matched.filter((m) => m.typical)
 console.log('\n── Is 50 the average parcel? ──────────────────────────────')
 if (typical.length < 3) {
-  console.log(`  Only ${typical.length} parcel(s) rated 3 (typical). Rate at least 3 to test this.`)
+  console.log(`  Only ${typical.length} parcel(s) marked typical. Mark at least 3 with a`)
+  console.log('  "typical" column (yes/no) to test where the centre sits.')
+  console.log('  Ordering alone cannot answer this — a correctly ordered list can')
+  console.log('  still sit entirely too high.')
 } else {
   const t = describe(typical.map((m) => m.model))
   const offset = t.median - 50
-  console.log(`  ${typical.length} parcels you rated typical (3) score: median ${t.median}, mean ${t.mean.toFixed(1)}`)
+  console.log(`  ${typical.length} parcels you marked typical score: median ${t.median}, mean ${t.mean.toFixed(1)}`)
   console.log(`  Offset from 50: ${offset >= 0 ? '+' : ''}${offset.toFixed(1)}`)
   if (Math.abs(offset) <= 5) {
     console.log('  Within tolerance. The mean-50 calibration is holding on real parcels.')
