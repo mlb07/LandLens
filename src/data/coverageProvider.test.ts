@@ -7,9 +7,21 @@ registerDefaultJurisdictionPacks()
 describe('coverage telemetry', () => {
   it('reports all 50 states and every audited adapter', () => {
     const coverage = getCoverageTelemetry({ lat: 30.2672, lng: -97.7431 }, 'TX')
-    expect(coverage.national).toEqual({ stateCount: 50, adapterCount: 58, enrichedAdapterCount: 57, auditedGeometryOnlyCount: 1 })
+    expect(coverage.national).toEqual({
+      stateCount: 50, statewideStateCount: 34, countyOnlyStateCount: 16,
+      adapterCount: 58, enrichedAdapterCount: 57, auditedGeometryOnlyCount: 1,
+    })
     expect(coverage.current.parcelStatus).toBe('verified-here')
     expect(coverage.current.jurisdictionPacks).toContain('Austin/Travis jurisdiction pack')
+  })
+
+  it('classifies every state as statewide or county-only, with no state counted twice', () => {
+    const { national } = getCoverageTelemetry({ lat: 30.2672, lng: -97.7431 }, 'TX')
+    expect(national.statewideStateCount + national.countyOnlyStateCount).toBe(national.stateCount)
+    // A county-only state must report a gap outside its registered bounds, never a silent miss.
+    expect(getCoverageTelemetry({ lat: 34.05, lng: -118.24 }, 'CA').current.parcelStatus).toBe('partial-state-gap')
+    // A statewide state resolves anywhere inside it.
+    expect(getCoverageTelemetry({ lat: 44.0, lng: -72.7 }, 'VT').current.parcelStatus).toBe('verified-here')
   })
 
   it('distinguishes local state coverage from coverage at the selected point', () => {
