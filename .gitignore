@@ -10,6 +10,11 @@ lerna-debug.log*
 node_modules
 dist
 dist-ssr
+
+# Real calibration data: your own parcels, ratings, and portfolio exports are
+# your deal information, not sample data. The template stays tracked.
+calibration/*.csv
+!calibration/ground-truth.template.csv
 playwright-report
 test-results
 *.local

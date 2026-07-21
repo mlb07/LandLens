@@ -14,7 +14,8 @@
     "test:e2e": "playwright test",
     "verify:providers": "node scripts/verify-provider-contracts.mjs",
     "verify:architecture": "node scripts/verify-national-architecture.mjs",
-    "audit:parcel-facts": "node scripts/audit-parcel-fact-schemas.mjs"
+    "audit:parcel-facts": "node scripts/audit-parcel-fact-schemas.mjs",
+    "calibrate": "node scripts/calibrate-against-ground-truth.mjs"
   },
   "dependencies": {
     "leaflet": "^1.9.4",

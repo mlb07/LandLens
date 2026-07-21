@@ -19,7 +19,28 @@ npm run test:e2e   # browser save → compare → report regression test
 npm run verify:providers # 79 live national/local, jurisdiction, parcel, and schema contracts
 npm run verify:architecture # keep jurisdiction-specific logic isolated behind packs
 npm run audit:parcel-facts # compare registered public fields with live service schemas
+npm run calibrate -- <portfolio-export.csv> <ground-truth.csv> # check scores against your own judgment
 ```
+
+## Checking the score against your own judgment
+
+The score is calibrated so 50 is an average parcel, but that calibration is
+derived from the model, not from outcomes. `npm run calibrate` compares
+LandLens scores against parcels *you* have rated, which is the only way to
+find out whether the number means anything for the land you actually look at.
+
+1. Batch-screen 20–30 parcels you can judge yourself — good, average, and bad
+   land, not just sites you liked — through the saved-sites CSV screen.
+2. Export the portfolio CSV.
+3. Copy `calibration/ground-truth.template.csv`, and rate each parcel 1–5
+   (3 = typical). **Rate before looking at the scores**, or you are measuring
+   your memory of the scores rather than the model.
+4. Run `npm run calibrate -- portfolio.csv your-ratings.csv`.
+
+It reports rank agreement (Spearman ρ — above ~0.7 means LandLens orders land
+the way you do, which is what matters for shortlisting), where your "typical"
+parcels actually score, and the parcels where the two of you disagree most, by
+rank position. Your own ratings and exports stay untracked by git.
 
 ## Production data proxy
 
