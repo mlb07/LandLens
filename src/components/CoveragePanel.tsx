@@ -10,13 +10,13 @@ function parcelLabel(status: CoverageTelemetry['current']['parcelStatus']): stri
 export function CoveragePanel({ coverage }: { coverage: CoverageTelemetry }) {
   return (
     <section className="coverage-card" aria-label="LandLens data coverage">
-      <div className="coverage-card-heading"><ShieldCheck size={15} /><strong>Coverage telemetry</strong><span>{coverage.national.stateCount}/50 states</span></div>
+      <div className="coverage-card-heading"><ShieldCheck size={15} /><strong>Coverage telemetry</strong><span>{coverage.national.statewideStateCount} statewide · {coverage.national.countyOnlyStateCount} county-only</span></div>
       <div className="coverage-grid">
         <div><MapPinned size={14} /><span>Selected point</span><strong>{parcelLabel(coverage.current.parcelStatus)}</strong></div>
         <div><DatabaseZap size={14} /><span>Parcel facts</span><strong>{coverage.current.richFacts ? 'Normalized public facts available' : 'Boundary-only or unavailable here'}</strong></div>
       </div>
       {coverage.current.parcelSources.length > 0 && <p>Parcel source: {coverage.current.parcelSources.join(' · ')}</p>}
-      <p>{coverage.national.adapterCount} verified adapters · {coverage.national.enrichedAdapterCount} enriched · {coverage.national.auditedGeometryOnlyCount} audited geometry-only.</p>
+      <p>{coverage.national.adapterCount} verified adapters · {coverage.national.enrichedAdapterCount} enriched · {coverage.national.auditedGeometryOnlyCount} audited geometry-only. County-only states return a coverage gap outside their registered boundaries.</p>
       <p>{coverage.current.jurisdictionPacks.length > 0 ? `Local entitlement intelligence: ${coverage.current.jurisdictionPacks.join(' · ')}` : 'National screening is active; no local entitlement pack covers this point yet.'}</p>
     </section>
   )
