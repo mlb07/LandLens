@@ -44,12 +44,11 @@ export function loadSites(): SavedSite[] {
         // Skip a single corrupt record rather than discarding the whole portfolio.
       }
     }
-    // Persist to the v2 key and clear the legacy key so we do not re-migrate.
-    // A persistence failure here must not lose the in-memory migrated list.
-    try {
-      saveSites(migrated)
-      localStorage.removeItem(LEGACY_KEY)
-    } catch { /* ignore — return what we migrated */ }
+    // Persist to the v2 key and clear the legacy key only after the new copy
+    // is confirmed. Under quota/private-mode failures the legacy record may
+    // be the user's only durable copy.
+    const migrationWrite = saveSites(migrated)
+    if (migrationWrite.ok) localStorage.removeItem(LEGACY_KEY)
     return migrated
   } catch {
     // Fall through to a clean portfolio when stored data is malformed or unavailable.

@@ -18,7 +18,7 @@
   --line-strong: rgba(213, 238, 222, 0.17);
   --text: #e9f1ea;
   --text-2: #a9b7ad;
-  --text-3: #77857c;
+  --text-3: #8d9a91;
 
   --accent: #9dc3ae;           /* muted sage — signature accent */
   --accent-soft: rgba(157, 195, 174, 0.14);
@@ -61,6 +61,7 @@ html, body, #root { height: 100%; min-height: 100%; margin: 0; }
 body { min-width: 320px; }
 button, input, textarea, select { font: inherit; }
 button { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
 button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid rgba(157, 195, 174, 0.55); outline-offset: 2px; }
 h1, h2, h3, p { margin-top: 0; }
 ::selection { background: rgba(157, 195, 174, 0.28); }

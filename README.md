@@ -12,7 +12,7 @@ npm run dev
 Open the local URL printed by Vite. A production build can be generated with `npm run build`.
 
 ```bash
-npm run test       # run 193 unit/provider/component tests
+npm run test       # run 255 unit/provider/component tests
 npm run lint       # eslint
 npm run build      # tsc + vite build
 npm run test:e2e   # browser save → compare → report regression test
@@ -83,7 +83,7 @@ VITE_DATA_PROXY_URL=https://data.example.com/api/data npm run build
 - Fifty-seven enriched parcel adapters plus one audited geometry-only source normalize every usable development-relevant public field they publish; owner names and mailing addresses are intentionally excluded
 - Optional Census ACS population trend with a free Census API key
 - Manual land details, source provenance, and transparent weighted scoring
-- Plain-English metric explanations, strengths, red flags, unknowns, and confidence
+- Guided first-run selection, decision-first findings, map-overlay controls, and explicit weighted evidence completeness
 - Browser-local saved sites with persisted parcel, jurisdiction, authority, parcel facts, analysis, and buildable-envelope geometry
 - Batch screening for up to 100 U.S. coordinate rows per CSV with bounded concurrency, per-row isolation, automatic saving, and identical official/overlay/scoring logic to the interactive workflow
 - Portfolio CSV and GeoJSON export, including parcel and screening-envelope geometries and source-backed decision fields

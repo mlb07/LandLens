@@ -68,11 +68,11 @@ export function SiteReport({ site, onBack }: { site: SavedSite; onBack: () => vo
       <article className="report-sheet">
         <header className="report-header">
           <div className="brand-mark"><MapPin size={20} /><span>Land<strong>Lens</strong></span></div>
-          <div><span>PRELIMINARY SITE SCREEN</span><p>Generated {new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })}</p></div>
+          <div><span>PRELIMINARY SITE SCREEN</span><p>Screened {new Date(site.updatedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })} · Report exported {new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</p></div>
         </header>
         <section className="report-title">
-          <div><span className="eyebrow">{state.name} site report</span><h1>{inputs.name || `Untitled ${state.name} site`}</h1><p>{inputs.location || 'Location description not entered'}</p><div className="coordinate-line"><MapPin size={15} /> {coordinates.lat.toFixed(6)}, {coordinates.lng.toFixed(6)}</div></div>
-          <div className={`report-score ${analysis.verdictTone}`}><strong>{analysis.finalScore ?? '—'}</strong><span>{analysis.finalScore === null ? 'unscored' : '/ 100'}</span><em>{analysis.verdict}</em></div>
+          <div><span className="eyebrow">{state.name} · screening for {proposedUseDefinition?.label ?? inputs.intendedUse.replace('-', ' ')}</span><h1>{inputs.name || `Untitled ${state.name} site`}</h1><p>{inputs.location || 'Location description not entered'}</p><div className="coordinate-line"><MapPin size={15} /> {coordinates.lat.toFixed(6)}, {coordinates.lng.toFixed(6)}</div></div>
+          <div className={`report-score ${analysis.verdictTone}`}><strong>{analysis.gatedToManual ? '—' : analysis.finalScore ?? '—'}</strong><span>{analysis.gatedToManual ? 'not ranked' : analysis.finalScore === null ? 'unscored' : '/ 100'}</span><em>{analysis.verdict}</em></div>
         </section>
         {analysis.gatedToManual && (
           <section className="report-gates">
@@ -104,12 +104,18 @@ export function SiteReport({ site, onBack }: { site: SavedSite; onBack: () => vo
             )}
           </section>
         )}
+        <section className="report-executive">
+          <div><span>Recommendation</span><strong>{analysis.verdict}</strong><p>{analysis.gatedToManual ? 'Resolve the hard-gate evidence before comparison.' : analysis.redFlags[0] ?? 'No mapped red flag returned; this is not site clearance.'}</p></div>
+          <div><span>Screen depth</span><strong>{site.buildableEnvelope ? 'Parcel-wide' : 'Point screen'}</strong><p>{site.buildableEnvelope ? `${site.buildableEnvelope.adjustedNetAcres.toFixed(2)} screened net acres from ${inputs.acres || 'unknown'} gross acres.` : 'A parcel-wide constraint screen was not saved.'}</p></div>
+          <div><span>Data completeness</span><strong>{analysis.confidence}%</strong><p>{analysis.scoredWeight}% of weighted categories have usable evidence.</p></div>
+          <div><span>First next action</span><strong>Diligence priority</strong><p>{analysis.nextSteps[0] ?? 'Confirm the public-source findings with the controlling professionals and agencies.'}</p></div>
+        </section>
         <section className="report-section">
           <div className="report-section-title"><span>01</span><div><h2>Score breakdown</h2><p>Each category contributes its listed weight to the final score. Unscored categories had no verified source.</p></div></div>
           <div className="report-metrics">
             {Object.values(analysis.metrics).map((metric) => <div key={metric.category}><div><span>{metric.label}</span><em>{metric.weight}% weight</em></div><strong>{metric.score ?? '—'}</strong><div className="metric-track"><i style={{ width: `${metric.score ?? 0}%` }} /></div><p>{metric.summary}</p></div>)}
           </div>
-          <p className="report-modifier-line">Weighted quality {analysis.rawScore ?? '—'} (geometric mean, so a weak category is not averaged away) mapped onto the absolute 0–100 scale{analysis.confidencePenalty !== 0 ? ` · −${analysis.confidencePenalty} confidence penalty` : ''} · final {analysis.finalScore}.</p>
+          <p className="report-modifier-line">{analysis.gatedToManual ? 'A hard gate holds this site out of ranking. Category scores remain visible only as supporting evidence.' : <>Weighted quality {analysis.rawScore ?? '—'} (geometric mean, so a weak category is not averaged away) mapped onto the absolute 0–100 scale{analysis.confidencePenalty !== 0 ? ` · −${analysis.confidencePenalty} completeness penalty` : ''} · final {analysis.finalScore}.</>}</p>
         </section>
         <section className="report-section">
           <div className="report-section-title"><span>02</span><div><h2>Screening findings</h2><p>What looks promising, what needs attention, and what remains unknown.</p></div></div>
@@ -140,7 +146,7 @@ export function SiteReport({ site, onBack }: { site: SavedSite; onBack: () => vo
         <section className="report-section report-site-facts">
           <div className="report-section-title"><span>{suppliedNumber}</span><div><h2>Site facts supplied</h2><p>These entries have not been independently verified.</p></div></div>
           <dl>
-            <div><dt>Acres</dt><dd>{inputs.acres || 'Unknown'}</dd></div>{site.buildableEnvelope && <div><dt>Adjusted net acres</dt><dd>{site.buildableEnvelope.adjustedNetAcres.toFixed(2)}</dd></div>}<div><dt>Estimated price</dt><dd>{inputs.estimatedPrice ? `$${Number(inputs.estimatedPrice).toLocaleString()}` : 'Unknown'}</dd></div><div><dt>Intended use</dt><dd>{inputs.intendedUse.replace('-', ' ')}{inputs.proposedUse && <> · <span>{proposedUseDefinition?.label ?? inputs.proposedUse}</span></>}</dd></div><div><dt>Road frontage</dt><dd>{inputs.roadFrontage}</dd></div><div><dt>Utilities nearby</dt><dd>{inputs.utilitiesNearby}</dd></div><div><dt>Data confidence</dt><dd>{analysis.confidence}%</dd></div>
+            <div><dt>Acres</dt><dd>{inputs.acres || 'Unknown'}</dd></div>{site.buildableEnvelope && <div><dt>Adjusted net acres</dt><dd>{site.buildableEnvelope.adjustedNetAcres.toFixed(2)}</dd></div>}<div><dt>Estimated price</dt><dd>{inputs.estimatedPrice ? `$${Number(inputs.estimatedPrice).toLocaleString()}` : 'Unknown'}</dd></div><div><dt>Intended use</dt><dd>{inputs.intendedUse.replace('-', ' ')}{inputs.proposedUse && <> · <span>{proposedUseDefinition?.label ?? inputs.proposedUse}</span></>}</dd></div><div><dt>Road frontage</dt><dd>{inputs.roadFrontage}</dd></div><div><dt>Utilities nearby</dt><dd>{inputs.utilitiesNearby}</dd></div><div><dt>Data completeness</dt><dd>{analysis.confidence}%</dd></div>
           </dl>
           <div className="report-notes"><div><strong>Zoning notes</strong><p>{inputs.zoningNotes || 'Zoning not verified.'}</p></div><div><strong>Personal notes</strong><p>{inputs.notes || 'No personal notes entered.'}</p></div></div>
         </section>
@@ -154,7 +160,7 @@ export function SiteReport({ site, onBack }: { site: SavedSite; onBack: () => vo
           <div className="report-section-title"><span>{researchNumber}</span><div><h2>Recommended next research</h2><p>Resolve the highest-impact unknowns before making a land decision.</p></div></div>
           <ol className="next-steps">{analysis.nextSteps.map((step) => <li key={step}>{step}</li>)}</ol>
         </section>
-        <footer className="report-footer"><FileDown size={18} /><p><strong>Important:</strong> This is a preliminary point-screening report based on public-source and user-supplied information. It is not a parcel-wide development, investment, engineering, environmental, legal, or zoning decision.</p></footer>
+        <footer className="report-footer"><FileDown size={18} /><p><strong>Important:</strong> This is a preliminary {site.buildableEnvelope ? 'parcel-wide grid' : 'point'} screening report based on public-source and user-supplied information. It is not a survey, title opinion, entitlement, appraisal, investment, engineering, environmental, legal, or zoning decision.</p></footer>
       </article>
     </main>
   )

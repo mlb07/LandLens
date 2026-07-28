@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { ArrowLeft, BarChart3, Download, FileJson, FileText, FolderOpen, MapPin, Plus, RefreshCw, Trash2, Upload } from 'lucide-react'
+import { ArrowLeft, BarChart3, Download, FileJson, FileText, FolderOpen, MapPin, Plus, RefreshCw, Search, Trash2, Upload } from 'lucide-react'
 import type { MetricResult, SavedSite, ScoreCategory } from '../types/site'
 import { parseBatchCsv, type BatchScreeningResult, type BatchScreeningRow } from '../data/batchScreening'
 import { sitesToCsv, sitesToGeoJson } from '../data/siteExports'
@@ -55,7 +55,26 @@ export function SavedSites({ sites, onOpen, onReport, onDelete, onExplore, onImp
   const fileInput = useRef<HTMLInputElement>(null)
   const [batchStatus, setBatchStatus] = useState('')
   const [batchRunning, setBatchRunning] = useState(false)
+  const [filter, setFilter] = useState('')
+  const [sortBy, setSortBy] = useState<'score' | 'price' | 'confidence' | 'newest'>('score')
   const outdatedCount = sites.filter(isOutdated).length
+  const rankedSites = sites.filter((site) => !site.analysis.gatedToManual && site.analysis.finalScore !== null)
+  const topSite = [...rankedSites].sort((a, b) => (b.analysis.finalScore ?? -1) - (a.analysis.finalScore ?? -1))[0]
+  const shortlistCount = rankedSites.filter((site) => (site.analysis.finalScore ?? 0) >= 47).length
+  const manualReviewCount = sites.filter((site) => site.analysis.gatedToManual).length
+  const visibleSites = sites
+    .filter((site) => {
+      const query = filter.trim().toLowerCase()
+      return !query || `${site.inputs.name} ${site.inputs.location} ${site.stateCode}`.toLowerCase().includes(query)
+    })
+    .sort((a, b) => {
+      if (sortBy === 'newest') return b.updatedAt.localeCompare(a.updatedAt)
+      if (sortBy === 'confidence') return b.analysis.confidence - a.analysis.confidence
+      if (sortBy === 'price') return (priceEconomicsOf(a)?.pricePerAcre ?? Number.POSITIVE_INFINITY) - (priceEconomicsOf(b)?.pricePerAcre ?? Number.POSITIVE_INFINITY)
+      const aScore = a.analysis.gatedToManual ? -1 : (a.analysis.finalScore ?? -1)
+      const bScore = b.analysis.gatedToManual ? -1 : (b.analysis.finalScore ?? -1)
+      return bScore - aScore
+    })
 
   async function rescreenOutdated() {
     setBatchRunning(true)
@@ -116,10 +135,19 @@ export function SavedSites({ sites, onOpen, onReport, onDelete, onExplore, onImp
       )}
 
       {sites.length === 0 ? (
-        <div className="empty-state"><FolderOpen size={32} /><h2>No saved sites yet</h2><p>Select a location in any state, enter what you know, and save the analysis to compare it here.</p><button className="primary-button" onClick={onExplore}>Open map explorer</button></div>
+        <div className="empty-state"><FolderOpen size={32} /><h2>No saved sites yet</h2><p>Screen one parcel or import a coordinate list to unlock side-by-side comparison, economics, and reports.</p><div><button className="primary-button" onClick={onExplore}>Screen one site</button><button className="secondary-button" disabled={batchRunning} onClick={() => fileInput.current?.click()}><Upload size={16} /> Import CSV</button></div></div>
       ) : (
         <>
-          <div className="table-caption"><strong>{sites.length} {sites.length === 1 ? 'site' : 'sites'}</strong><span>Your saved analyses appear here. Unscored categories show an em dash.</span></div>
+          <div className="portfolio-summary">
+            <div><span>Top ranked</span><strong>{topSite ? topSite.inputs.name || 'Untitled site' : 'None yet'}</strong><em>{topSite ? `${topSite.analysis.finalScore}/100` : 'Needs a rankable screen'}</em></div>
+            <div><span>Advance / viable</span><strong>{shortlistCount}</strong><em>47+ without a hard gate</em></div>
+            <div className={manualReviewCount ? 'warning' : ''}><span>Manual review</span><strong>{manualReviewCount}</strong><em>{manualReviewCount ? 'Held out of ranking' : 'No hard gates saved'}</em></div>
+          </div>
+          <div className="portfolio-tools">
+            <label className="portfolio-search"><Search size={16} /><span className="sr-only">Search saved sites</span><input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Search name, place, or state" /></label>
+            <label className="portfolio-sort"><span>Sort by</span><select value={sortBy} onChange={(event) => setSortBy(event.target.value as typeof sortBy)}><option value="score">Highest score</option><option value="price">Lowest $ / acre</option><option value="confidence">Data completeness</option><option value="newest">Most recently updated</option></select></label>
+          </div>
+          <div className="table-caption"><strong>{visibleSites.length} of {sites.length} {sites.length === 1 ? 'site' : 'sites'}</strong><span>Hard-gated sites are held out of ranking. Unscored categories show an em dash.</span></div>
           <div className="portfolio-export-actions">
             <button className="secondary-button" onClick={() => downloadText('landlens-sites.csv', sitesToCsv(sites), 'text/csv;charset=utf-8')}><Download size={16} /> Export CSV</button>
             <button className="secondary-button" onClick={() => downloadText('landlens-sites.geojson', JSON.stringify(sitesToGeoJson(sites), null, 2), 'application/geo+json')}><FileJson size={16} /> Export GeoJSON</button>
@@ -128,7 +156,7 @@ export function SavedSites({ sites, onOpen, onReport, onDelete, onExplore, onImp
             <table className="compare-table">
               <thead><tr><th>Site</th>{COMPARISON_COLUMNS.map((col) => <th key={col.category}>{col.short}</th>)}<th>$/acre</th><th>Score</th><th>Verdict</th><th><span className="sr-only">Actions</span></th></tr></thead>
               <tbody>
-                {sites.map((site) => (
+                {visibleSites.map((site) => (
                   <tr key={site.id}>
                     <td><button className="site-name-cell" onClick={() => onOpen(site)}><strong>{site.inputs.name || 'Untitled site'}</strong><span><MapPin size={12} />{site.inputs.location || `${site.coordinates.lat.toFixed(3)}, ${site.coordinates.lng.toFixed(3)}`}</span>{site.parcel?.facts && <em>{Object.keys(site.parcel.facts).filter((key) => key !== 'recordUrl').length} parcel facts</em>}</button></td>
                     {COMPARISON_COLUMNS.map((col) => {
@@ -136,23 +164,25 @@ export function SavedSites({ sites, onOpen, onReport, onDelete, onExplore, onImp
                       return <td key={col.category}><MetricCell score={metric?.score ?? null} label={metric?.displayValue} /></td>
                     })}
                     <td>{(() => { const econ = priceEconomicsOf(site); return econ ? <span className="price-acre-cell" title={`${formatUsd(econ.totalPrice)} asking · ${econ.acreBasis === 'net' ? 'net-developable' : 'gross'}-acre basis`}>{formatUsd(econ.pricePerAcre)}<em>/{econ.acreBasis === 'net' ? 'net' : 'ac'}</em></span> : <span className="price-acre-cell empty">—</span> })()}</td>
-                    <td><span className={`table-score ${site.analysis.verdictTone}`} title={isOutdated(site) ? 'Scored on an older scale — re-screen to compare' : undefined}>{site.analysis.finalScore ?? '—'}</span>{isOutdated(site) && <em className="stale-badge">old scale</em>}</td>
+                    <td><span className={`table-score ${site.analysis.verdictTone}`} title={site.analysis.gatedToManual ? 'Hard gate triggered — this site is not ranked' : isOutdated(site) ? 'Scored on an older scale — re-screen to compare' : undefined}>{site.analysis.gatedToManual ? '!' : site.analysis.finalScore ?? '—'}</span>{site.analysis.gatedToManual && <em className="manual-badge">not ranked</em>}{isOutdated(site) && <em className="stale-badge">old scale</em>}</td>
                     <td><span className={`verdict-pill ${site.analysis.verdictTone}`}>{site.analysis.verdict}</span></td>
-                    <td><div className="table-actions"><button title="Open site" onClick={() => onOpen(site)}><FolderOpen size={16} /></button><button title="View report" onClick={() => onReport(site)}><FileText size={16} /></button><button title="Delete site" onClick={() => onDelete(site.id)}><Trash2 size={16} /></button></div></td>
+                    <td><div className="table-actions"><button aria-label={`Open ${site.inputs.name || 'site'}`} title="Open site" onClick={() => onOpen(site)}><FolderOpen size={16} /></button><button aria-label={`View report for ${site.inputs.name || 'site'}`} title="View report" onClick={() => onReport(site)}><FileText size={16} /></button><button aria-label={`Delete ${site.inputs.name || 'site'}`} title="Delete site" onClick={() => onDelete(site.id)}><Trash2 size={16} /></button></div></td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
           <div className="saved-card-list">
-            {sites.map((site) => (
+            {visibleSites.map((site) => (
               <article className="saved-site-card" key={site.id}>
-                <div><span className={`table-score ${site.analysis.verdictTone}`}>{site.analysis.finalScore ?? '—'}</span><div><h3>{site.inputs.name || 'Untitled site'}{isOutdated(site) && <em className="stale-badge">old scale</em>}</h3><p>{site.inputs.location || `${site.coordinates.lat.toFixed(3)}, ${site.coordinates.lng.toFixed(3)}`}</p></div></div>
+                <div><span className={`table-score ${site.analysis.verdictTone}`}>{site.analysis.gatedToManual ? '!' : site.analysis.finalScore ?? '—'}</span><div><h3>{site.inputs.name || 'Untitled site'}{site.analysis.gatedToManual && <em className="manual-badge">not ranked</em>}{isOutdated(site) && <em className="stale-badge">old scale</em>}</h3><p>{site.inputs.location || `${site.coordinates.lat.toFixed(3)}, ${site.coordinates.lng.toFixed(3)}`}</p></div></div>
                 <dl><div><dt>Acres</dt><dd>{site.inputs.acres || '—'}</dd></div><div><dt>$ / acre</dt><dd>{(() => { const econ = priceEconomicsOf(site); return econ ? `${formatUsd(econ.pricePerAcre)}/${econ.acreBasis === 'net' ? 'net' : 'ac'}` : '—' })()}</dd></div><div><dt>Verdict</dt><dd>{site.analysis.verdict}</dd></div></dl>
+                <details className="mobile-metrics"><summary>8 screening criteria</summary><div>{COMPARISON_COLUMNS.map((col) => { const metric = metricOf(site, col.category); return <div key={col.category}><span>{col.short}</span><MetricCell score={metric?.score ?? null} label={metric?.displayValue} /></div> })}</div></details>
                 <div className="card-actions"><button onClick={() => onOpen(site)}>Open</button><button onClick={() => onReport(site)}>Report</button><button className="danger" onClick={() => onDelete(site.id)}>Delete</button></div>
               </article>
             ))}
           </div>
+          {visibleSites.length === 0 && <div className="filter-empty"><Search size={24} /><strong>No saved sites match “{filter}”</strong><button className="text-button" onClick={() => setFilter('')}>Clear search</button></div>}
         </>
       )}
     </main>

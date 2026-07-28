@@ -21,7 +21,7 @@ function TriStateField({ label, value, onChange }: { label: string; value: TriSt
       <legend>{label}</legend>
       <div className="segmented-control">
         {(['yes', 'no', 'unknown'] as TriState[]).map((option) => (
-          <button type="button" key={option} className={value === option ? 'active' : ''} onClick={() => onChange(option)}>
+          <button type="button" key={option} aria-pressed={value === option} className={value === option ? 'active' : ''} onClick={() => onChange(option)}>
             {option[0].toUpperCase() + option.slice(1)}
           </button>
         ))}
@@ -58,23 +58,15 @@ export function SiteForm({ inputs, parcel, jurisdiction, authority, coverage, na
     onChange({ ...inputs, intendedUse: value, proposedUse: undefined })
   }
 
+  const hasOfficialContext = Boolean(coverage || nationalContext?.length || parcel?.status === 'found' || jurisdiction || authority)
+
   return (
     <div className="site-form">
       <div className="panel-heading">
         <div className="eyebrow"><MapPinned size={14} /> Site details</div>
         <h2>What do you know?</h2>
-        <p>Enter what you have. Unknown answers are acceptable and will lower confidence—not secretly count as facts.</p>
+        <p>Enter what you have. Unknown answers are acceptable and will lower data completeness—not secretly count as facts.</p>
       </div>
-
-      {coverage && <CoveragePanel coverage={coverage} />}
-
-      <NationalContextPanel findings={nationalContext} />
-
-      {parcel?.status === 'found' && <div className="parcel-autofill-note"><BadgeCheck size={15} /><div><strong>Official parcel match</strong><span>{parcel.acreageKind === 'assessor' ? 'Name and acreage came from official parcel attributes.' : 'Name came from the parcel record when available; mapped acreage was calculated from the returned official boundary.'} Review before relying on them.</span></div></div>}
-
-      {parcel?.status === 'found' && <ParcelFactsPanel facts={parcel.facts} provenance={parcel.provenance} />}
-
-      {(jurisdiction || authority) && <JurisdictionPanel profile={jurisdiction} authority={authority} intendedUse={inputs.intendedUse} proposedUse={inputs.proposedUse} />}
 
       <div className="form-grid">
         <label className="field field-full">
@@ -120,20 +112,45 @@ export function SiteForm({ inputs, parcel, jurisdiction, authority, coverage, na
         </label>}
         <TriStateField label="Road frontage" value={inputs.roadFrontage} onChange={(value) => update('roadFrontage', value)} />
         <TriStateField label="Utilities nearby" value={inputs.utilitiesNearby} onChange={(value) => update('utilitiesNearby', value)} />
-        <label className="field field-full">
-          <span>Zoning notes</span>
-          <textarea value={inputs.zoningNotes} onChange={(event) => update('zoningNotes', event.target.value)} placeholder="Known zoning, future land use, or entitlement notes" rows={3} />
-        </label>
-        <label className="field field-full">
-          <span>Personal notes</span>
-          <textarea value={inputs.notes} onChange={(event) => update('notes', event.target.value)} placeholder="Broker details, questions, observations..." rows={3} />
-        </label>
+        <details className="optional-notes field-full">
+          <summary>Optional zoning and deal notes</summary>
+          <div>
+            <label className="field">
+              <span>Zoning notes</span>
+              <textarea value={inputs.zoningNotes} onChange={(event) => update('zoningNotes', event.target.value)} placeholder="Known zoning, future land use, or entitlement notes" rows={3} />
+            </label>
+            <label className="field">
+              <span>Personal notes</span>
+              <textarea value={inputs.notes} onChange={(event) => update('notes', event.target.value)} placeholder="Broker details, questions, observations..." rows={3} />
+            </label>
+          </div>
+        </details>
       </div>
 
       <div className="form-footnote"><Info size={15} /> Manual details are user-supplied and are not independently verified.</div>
       <button className="primary-button analyze-button" type="button" onClick={onAnalyze}>
         <Calculator size={18} /> {dirty ? 'Update development score' : 'Recalculate score'}
       </button>
+
+      {hasOfficialContext && (
+        <details className="official-context">
+          <summary>
+            <span><BadgeCheck size={15} /> Public-source site context</span>
+            <span className="context-chips">
+              {parcel?.status === 'found' && <em>Parcel matched</em>}
+              {jurisdiction && <em>Local rules found</em>}
+              {nationalContext?.length ? <em>{nationalContext.length} context layers</em> : null}
+            </span>
+          </summary>
+          <div className="official-context-body">
+            {parcel?.status === 'found' && <div className="parcel-autofill-note"><BadgeCheck size={15} /><div><strong>Public parcel match</strong><span>{parcel.acreageKind === 'assessor' ? 'Name and acreage came from public parcel attributes.' : 'Name came from the parcel record when available; mapped acreage was calculated from the returned public boundary.'} Review before relying on them.</span></div></div>}
+            {coverage && <CoveragePanel coverage={coverage} />}
+            <NationalContextPanel findings={nationalContext} />
+            {parcel?.status === 'found' && <ParcelFactsPanel facts={parcel.facts} provenance={parcel.provenance} />}
+            {(jurisdiction || authority) && <JurisdictionPanel profile={jurisdiction} authority={authority} intendedUse={inputs.intendedUse} proposedUse={inputs.proposedUse} />}
+          </div>
+        </details>
+      )}
     </div>
   )
 }
