@@ -14,16 +14,18 @@ import { registerDefaultLocalAdapters } from './data/localAdapters'
 import { getStateDefinition, stateDefinitions } from './data/states'
 import { getCoverageTelemetry } from './data/coverageProvider'
 import { rescreenSites, screenBatch, type BatchScreeningResult, type BatchScreeningRow } from './data/batchScreening'
+import { deleteCloudSite, listCloudSites, mergeSitesByUpdatedAt, putCloudSite, SiteConflictError } from './data/siteRepository'
 import { analyzeSite, SCORING_VERSION } from './lib/scoring'
 import { computePriceEconomics } from './lib/valuation'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { loadSites, saveSites } from './lib/storage'
-import { EMPTY_SITE_INPUTS, type BuildableEnvelopeSnapshot, type Coordinates, type ParcelSelection, type ParcelSnapshot, type SavedSite, type SiteAnalysis, type SiteInputs } from './types/site'
+import { EMPTY_SITE_INPUTS, type BuildableEnvelopeSnapshot, type Coordinates, type ParcelSelection, type ParcelSnapshot, type SavedSite, type SiteAnalysis, type SiteInputs, type SiteStage } from './types/site'
 import './App.css'
 
 type View = 'explorer' | 'saved' | 'report'
 type PanelTab = 'details' | 'analysis'
 type ToastTone = 'success' | 'warning' | 'error'
+type SyncStatus = 'checking' | 'synced' | 'local' | 'error'
 
 interface ToastNotice {
   message: string
@@ -33,6 +35,38 @@ interface ToastNotice {
 const INITIAL_STATE_CODE = 'TX'
 const INITIAL_STATE = getStateDefinition(INITIAL_STATE_CODE)
 const INITIAL_COORDINATES: Coordinates = INITIAL_STATE.center
+const CLOUD_CACHE_OWNER_KEY = 'landlens.cloud-cache-owner.v1'
+const CLOUD_MIGRATION_PREFIX = 'landlens.cloud-migrated.v1.'
+const PENDING_DELETES_PREFIX = 'landlens.cloud-pending-deletes.v1.'
+
+interface PendingDelete {
+  id: string
+  expectedRevision: number
+}
+
+function pendingDeletesKey(ownerFingerprint: string): string {
+  return `${PENDING_DELETES_PREFIX}${ownerFingerprint}`
+}
+
+function loadPendingDeletes(ownerFingerprint: string): PendingDelete[] {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(pendingDeletesKey(ownerFingerprint)) ?? '[]')
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter((item): item is PendingDelete => (
+      item &&
+      typeof item.id === 'string' &&
+      Number.isInteger(item.expectedRevision) &&
+      item.expectedRevision > 0
+    ))
+  } catch {
+    return []
+  }
+}
+
+function savePendingDeletes(ownerFingerprint: string, pending: PendingDelete[]) {
+  if (pending.length) localStorage.setItem(pendingDeletesKey(ownerFingerprint), JSON.stringify(pending))
+  else localStorage.removeItem(pendingDeletesKey(ownerFingerprint))
+}
 
 // Register verified local jurisdiction adapters (Travis County easements,
 // etc.). Idempotent — safe to call once at module load.
@@ -76,7 +110,9 @@ function App() {
   const [sourcesPending, setSourcesPending] = useState(0)
   const [parcel, setParcel] = useState<ParcelSelection>()
   const [parcelLoading, setParcelLoading] = useState(false)
-  const [sites, setSites] = useState<SavedSite[]>(loadSites)
+  const [sites, setSites] = useState<SavedSite[]>([])
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>('checking')
+  const [syncAttempt, setSyncAttempt] = useState(0)
   const [currentId, setCurrentId] = useState<string | null>(null)
   const [reportSite, setReportSite] = useState<SavedSite | null>(null)
   const [reportReturnView, setReportReturnView] = useState<'explorer' | 'saved'>('saved')
@@ -86,6 +122,11 @@ function App() {
   const panelScrollRef = useRef<HTMLDivElement>(null)
   const sitePanelRef = useRef<HTMLElement>(null)
   const sitesRef = useRef(sites)
+  const localRecoveryRef = useRef<SavedSite[]>(loadSites())
+  const cacheEnabledRef = useRef(false)
+  const revisionsRef = useRef(new globalThis.Map<string, number>())
+  const ownerFingerprintRef = useRef<string | undefined>(undefined)
+  const syncQueueRef = useRef<Promise<void>>(Promise.resolve())
   const toastTimerRef = useRef<number | undefined>(undefined)
   const inputsRef = useRef(inputs)
   const officialDataRef = useRef<OfficialSiteData | undefined>(undefined)
@@ -100,6 +141,97 @@ function App() {
   useEffect(() => {
     sitesRef.current = sites
   }, [sites])
+
+  function updateSyncStatus(status: SyncStatus) {
+    setSyncStatus(status)
+  }
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let current = true
+    void (async () => {
+      try {
+        const cloud = await listCloudSites(controller.signal)
+        if (!current) return
+        ownerFingerprintRef.current = cloud.ownerFingerprint
+        const localSites = localRecoveryRef.current
+        const migrationKey = `${CLOUD_MIGRATION_PREFIX}${cloud.ownerFingerprint}`
+        const alreadyMigrated = localStorage.getItem(migrationKey) === 'yes'
+        const cachedOwner = localStorage.getItem(CLOUD_CACHE_OWNER_KEY)
+        const ownerMatches = cachedOwner === cloud.ownerFingerprint
+        let cloudRecords = cloud.records
+        if (ownerMatches) {
+          const pendingDeletes = loadPendingDeletes(cloud.ownerFingerprint)
+          const unresolved: PendingDelete[] = []
+          for (const pending of pendingDeletes) {
+            const remote = cloudRecords.find((record) => record.site.id === pending.id)
+            if (!remote) continue
+            if (remote.revision !== pending.expectedRevision) {
+              unresolved.push(pending)
+              continue
+            }
+            await deleteCloudSite(pending.id, pending.expectedRevision)
+            cloudRecords = cloudRecords.filter((record) => record.site.id !== pending.id)
+          }
+          savePendingDeletes(cloud.ownerFingerprint, unresolved)
+          if (unresolved.length) throw new SiteConflictError()
+        }
+        revisionsRef.current = new globalThis.Map(cloudRecords.map((record) => [record.site.id, record.revision]))
+        const cloudSites = cloudRecords.map((record) => record.site)
+        const isUnownedLegacy = !cachedOwner && !alreadyMigrated && localSites.length > 0
+        const importLegacy = isUnownedLegacy && window.confirm(
+          `LandLens found ${localSites.length} browser-saved site${localSites.length === 1 ? '' : 's'} from before private cloud sync. Import ${localSites.length === 1 ? 'it' : 'them'} into this signed-in portfolio?`,
+        )
+        const mayMergeLocal = ownerMatches || importLegacy
+        cacheEnabledRef.current = mayMergeLocal || localSites.length === 0
+        let nextSites = mayMergeLocal ? mergeSitesByUpdatedAt(localSites, cloudSites) : cloudSites
+
+        if (mayMergeLocal) {
+          for (const site of nextSites) {
+            const remote = cloudRecords.find((record) => record.site.id === site.id)
+            if (remote && remote.site.updatedAt.localeCompare(site.updatedAt) >= 0) continue
+            const stored = await putCloudSite(site, remote?.revision ?? 0)
+            revisionsRef.current.set(site.id, stored.revision)
+          }
+          const intendedSites = nextSites
+          const verified = await listCloudSites(controller.signal)
+          if (!current) return
+          revisionsRef.current = new globalThis.Map(verified.records.map((record) => [record.site.id, record.revision]))
+          const verifiedById = new globalThis.Map(verified.records.map((record) => [record.site.id, record.site]))
+          if (intendedSites.some((site) => verifiedById.get(site.id)?.updatedAt !== site.updatedAt)) {
+            throw new Error('Cloud migration verification failed.')
+          }
+          nextSites = verified.records.map((record) => record.site)
+          localStorage.setItem(migrationKey, 'yes')
+        }
+
+        sitesRef.current = nextSites
+        setSites(nextSites)
+        if (cacheEnabledRef.current) {
+          saveSites(nextSites)
+          localStorage.setItem(CLOUD_CACHE_OWNER_KEY, cloud.ownerFingerprint)
+          localRecoveryRef.current = nextSites
+        }
+        updateSyncStatus('synced')
+      } catch (error) {
+        if (!current || controller.signal.aborted) return
+        updateSyncStatus(error instanceof SiteConflictError ? 'error' : 'local')
+      }
+    })()
+    return () => {
+      current = false
+      controller.abort()
+    }
+  }, [syncAttempt])
+
+  useEffect(() => {
+    const retry = () => {
+      setSyncStatus('checking')
+      setSyncAttempt((attempt) => attempt + 1)
+    }
+    window.addEventListener('online', retry)
+    return () => window.removeEventListener('online', retry)
+  }, [])
 
   useEffect(() => () => {
     if (toastTimerRef.current !== undefined) window.clearTimeout(toastTimerRef.current)
@@ -345,28 +477,90 @@ function App() {
     setMobileMenu(false)
   }
 
-  // Keeps the in-memory portfolio and the persisted copy in sync. Returns
-  // whether the write actually landed so callers can suppress their own
-  // success message when storage rejected it. A failed write does not roll
-  // back the in-memory state — the session stays usable; the toast warns the
-  // change won't survive a reload.
+  function queueCloudSync(previous: SavedSite[], next: SavedSite[]): Promise<void> {
+    const previousById = new globalThis.Map(previous.map((site) => [site.id, site]))
+    const nextById = new globalThis.Map(next.map((site) => [site.id, site]))
+    const changed = next.filter((site) => {
+      const prior = previousById.get(site.id)
+      return !prior || JSON.stringify(prior) !== JSON.stringify(site)
+    })
+    const deleted = previous.filter((site) => !nextById.has(site.id))
+    const snapshot = next
+    const ownerFingerprint = ownerFingerprintRef.current
+    if (ownerFingerprint && deleted.length) {
+      const pending = new globalThis.Map(loadPendingDeletes(ownerFingerprint).map((item) => [item.id, item]))
+      for (const site of deleted) {
+        const expectedRevision = revisionsRef.current.get(site.id)
+        if (expectedRevision) pending.set(site.id, { id: site.id, expectedRevision })
+      }
+      savePendingDeletes(ownerFingerprint, Array.from(pending.values()))
+    }
+
+    const operation = syncQueueRef.current.then(async () => {
+        for (const site of changed) {
+          const stored = await putCloudSite(site, revisionsRef.current.get(site.id) ?? 0)
+          revisionsRef.current.set(site.id, stored.revision)
+        }
+        for (const site of deleted) {
+          const revision = revisionsRef.current.get(site.id)
+          if (!revision) continue
+          await deleteCloudSite(site.id, revision)
+          revisionsRef.current.delete(site.id)
+          if (ownerFingerprint) {
+            savePendingDeletes(ownerFingerprint, loadPendingDeletes(ownerFingerprint).filter((pending) => pending.id !== site.id))
+          }
+        }
+        if (sitesRef.current === snapshot) {
+          if (cacheEnabledRef.current && ownerFingerprintRef.current) {
+            saveSites(snapshot)
+            localStorage.setItem(CLOUD_CACHE_OWNER_KEY, ownerFingerprintRef.current)
+            localRecoveryRef.current = snapshot
+          }
+          updateSyncStatus('synced')
+        }
+      })
+    syncQueueRef.current = operation.catch((error) => {
+        updateSyncStatus('error')
+        notify(
+          error instanceof SiteConflictError
+            ? error.message
+            : 'Cloud sync was interrupted. Your current portfolio remains in this browser until sync recovers.',
+          6500,
+          'error',
+        )
+      })
+    return operation
+  }
+
+  // The browser copy is a crash/offline recovery buffer; the authenticated
+  // D1 repository is authoritative once available.
   function persistSites(next: SavedSite[]): boolean {
-    sitesRef.current = next
-    setSites(next)
-    const result = saveSites(next)
-    if (!result.ok) {
-      notify(
-        result.reason === 'quota'
-          ? 'Browser storage is full — this change is in memory but was not saved. Export or delete sites, then try again.'
-          : 'Could not write to browser storage — this change was not saved and will be lost on reload.',
-        6500,
-        'error',
-      )
+    if (!ownerFingerprintRef.current) {
+      notify('Private portfolio storage is unavailable. Retry sync before changing saved sites.', 5500, 'error')
       return false
     }
-    if (result.nearLimit) {
-      notify('Heads up: browser storage is nearly full. Export or delete sites soon to avoid losing new saves.', 6500, 'warning')
+    const previous = sitesRef.current
+    sitesRef.current = next
+    setSites(next)
+    const result = cacheEnabledRef.current ? saveSites(next) : null
+    if (cacheEnabledRef.current) {
+      localStorage.setItem(CLOUD_CACHE_OWNER_KEY, ownerFingerprintRef.current)
+      localRecoveryRef.current = next
     }
+    if (result && !result.ok) {
+      notify(
+        result.reason === 'quota'
+          ? 'The browser recovery cache is full, but private cloud sync is still continuing.'
+          : 'The browser recovery cache is unavailable, but private cloud sync is still continuing.',
+        6500,
+        'warning',
+      )
+    }
+    if (result?.ok && result.nearLimit) {
+      notify('The browser recovery cache is nearly full. Private cloud storage remains authoritative; keep a JSON backup as well.', 6500, 'warning')
+    }
+    updateSyncStatus('checking')
+    void queueCloudSync(previous, next)
     return true
   }
 
@@ -389,9 +583,9 @@ function App() {
       const next = sites.map((site) => site.id === currentId ? { ...site, stateCode: activeStateCode, inputs: finalInputs, coordinates, analysis: finalAnalysis, screeningArea, parcel: parcelSnapshot, authority, jurisdiction, buildableEnvelope, updatedAt: now } : site)
       saved = persistSites(next)
     } else {
-      const savedSite: SavedSite = { id: crypto.randomUUID(), stateCode: activeStateCode, inputs: finalInputs, coordinates, analysis: finalAnalysis, screeningArea, parcel: parcelSnapshot, authority, jurisdiction, buildableEnvelope, createdAt: now, updatedAt: now }
+      const savedSite: SavedSite = { id: crypto.randomUUID(), stage: 'new', stateCode: activeStateCode, inputs: finalInputs, coordinates, analysis: finalAnalysis, screeningArea, parcel: parcelSnapshot, authority, jurisdiction, buildableEnvelope, createdAt: now, updatedAt: now }
       saved = persistSites([savedSite, ...sites])
-      setCurrentId(savedSite.id)
+      if (saved) setCurrentId(savedSite.id)
     }
     setInputs(finalInputs)
     inputsRef.current = finalInputs
@@ -399,7 +593,7 @@ function App() {
     setDirty(false)
     // persistSites already surfaces a failure/near-limit toast; only announce
     // the plain success case here.
-    if (saved) notify('Site saved to this browser')
+    if (saved) notify(ownerFingerprintRef.current ? 'Site saved · private cloud sync queued' : 'Site saved locally · cloud sync will retry')
   }
 
   function openSite(site: SavedSite) {
@@ -441,7 +635,7 @@ function App() {
     const existingSite = sites.find((site) => site.id === currentId)
     const parcelSnapshot = snapshotParcel(parcel) ?? existingSite?.parcel
     const site: SavedSite = {
-      id: currentId ?? 'preview', stateCode: activeStateCode, coordinates, inputs,
+      id: currentId ?? 'preview', stage: existingSite?.stage ?? 'new', stateCode: activeStateCode, coordinates, inputs,
       analysis: dirty ? analyzeSite(coordinates, inputs, officialData, parcel?.status === 'found', overlays, hazards, parcel) : analysis,
       screeningArea: parcel?.status === 'found' && parcel.boundary
         ? { kind: 'parcel', provider: parcel.provenance?.source, boundary: parcel.boundary }
@@ -457,10 +651,32 @@ function App() {
 
   function deleteSite(id: string) {
     const site = sites.find((item) => item.id === id)
-    if (!site || !window.confirm(`Delete “${site.inputs.name || 'Untitled site'}” from this browser?`)) return
+    if (!site || !window.confirm(`Delete “${site.inputs.name || 'Untitled site'}” from your private portfolio?`)) return
     const removed = persistSites(sites.filter((item) => item.id !== id))
     if (currentId === id) setCurrentId(null)
     if (removed) notify('Site deleted')
+  }
+
+  function setSiteStage(id: string, stage: SiteStage) {
+    const now = new Date().toISOString()
+    const stored = persistSites(sitesRef.current.map((site) => site.id === id ? { ...site, stage, updatedAt: now } : site))
+    if (stored) notify(`Site moved to ${stage.replace('-', ' ')}`)
+  }
+
+  async function restoreBackup(restored: SavedSite[]): Promise<void> {
+    if (!ownerFingerprintRef.current) throw new Error('Private portfolio storage is unavailable. Retry sync before restoring a backup.')
+    const merged = mergeSitesByUpdatedAt(restored, sitesRef.current)
+    const previous = sitesRef.current
+    sitesRef.current = merged
+    setSites(merged)
+    if (cacheEnabledRef.current) {
+      saveSites(merged)
+      localStorage.setItem(CLOUD_CACHE_OWNER_KEY, ownerFingerprintRef.current)
+      localRecoveryRef.current = merged
+    }
+    updateSyncStatus('checking')
+    await queueCloudSync(previous, merged)
+    notify(`${restored.length} backup site${restored.length === 1 ? '' : 's'} confirmed in the private portfolio`)
   }
 
   async function importBatch(rows: BatchScreeningRow[], onProgress: (completed: number, total: number) => void): Promise<BatchScreeningResult[]> {
@@ -492,6 +708,11 @@ function App() {
     setMobileMenu(false)
   }
 
+  function retryPortfolioSync() {
+    updateSyncStatus('checking')
+    setSyncAttempt((attempt) => attempt + 1)
+  }
+
   function showResults() {
     setPanelTab('analysis')
     window.requestAnimationFrame(() => sitePanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
@@ -509,11 +730,11 @@ function App() {
   const priceEconomics = computePriceEconomics({ estimatedPrice: inputs.estimatedPrice, netAcres: liveNetAcres, grossAcres: inputs.acres, facts: parcel?.facts })
   const screeningBusy = analysisLoading || parcelLoading || overlaysLoading || hazardsLoading || sourcesPending > 0
 
-  if (view === 'saved') return <AppFrame stateCode={activeStateCode} sitesCount={sites.length} active={view} mobileMenu={mobileMenu} setMobileMenu={setMobileMenu} onNavigate={navigate} onStateChange={changeState}><ErrorBoundary variant="inline" title="the portfolio" resetKeys={[sites.length]}><Suspense fallback={<div className="lazy-loading">Loading…</div>}><SavedSites sites={sites} onOpen={openSite} onReport={showReport} onDelete={deleteSite} onExplore={() => navigate('explorer')} onImportBatch={importBatch} onRescreenOutdated={rescreenOutdated} /></Suspense></ErrorBoundary>{toast && <Toast notice={toast} />}</AppFrame>
-  if (view === 'report' && reportSite) return <AppFrame stateCode={activeStateCode} sitesCount={sites.length} active={view} mobileMenu={mobileMenu} setMobileMenu={setMobileMenu} onNavigate={navigate} onStateChange={changeState}><ErrorBoundary variant="inline" title="the report" resetKeys={[reportSite.id]}><Suspense fallback={<div className="lazy-loading">Loading…</div>}><SiteReport site={reportSite} onBack={() => navigate(reportReturnView)} /></Suspense></ErrorBoundary></AppFrame>
+  if (view === 'saved') return <AppFrame stateCode={activeStateCode} sitesCount={sites.length} syncStatus={syncStatus} onRetrySync={retryPortfolioSync} active={view} mobileMenu={mobileMenu} setMobileMenu={setMobileMenu} onNavigate={navigate} onStateChange={changeState}><ErrorBoundary variant="inline" title="the portfolio" resetKeys={[sites.length]}><Suspense fallback={<div className="lazy-loading">Loading…</div>}><SavedSites sites={sites} mutationsDisabled={syncStatus !== 'synced'} onOpen={openSite} onReport={showReport} onDelete={deleteSite} onSetStage={setSiteStage} onRestoreBackup={restoreBackup} onExplore={() => navigate('explorer')} onImportBatch={importBatch} onRescreenOutdated={rescreenOutdated} /></Suspense></ErrorBoundary>{toast && <Toast notice={toast} />}</AppFrame>
+  if (view === 'report' && reportSite) return <AppFrame stateCode={activeStateCode} sitesCount={sites.length} syncStatus={syncStatus} onRetrySync={retryPortfolioSync} active={view} mobileMenu={mobileMenu} setMobileMenu={setMobileMenu} onNavigate={navigate} onStateChange={changeState}><ErrorBoundary variant="inline" title="the report" resetKeys={[reportSite.id]}><Suspense fallback={<div className="lazy-loading">Loading…</div>}><SiteReport site={reportSite} onBack={() => navigate(reportReturnView)} /></Suspense></ErrorBoundary></AppFrame>
 
   return (
-    <AppFrame stateCode={activeStateCode} sitesCount={sites.length} active={view} mobileMenu={mobileMenu} setMobileMenu={setMobileMenu} onNavigate={navigate} onStateChange={changeState}>
+    <AppFrame stateCode={activeStateCode} sitesCount={sites.length} syncStatus={syncStatus} onRetrySync={retryPortfolioSync} active={view} mobileMenu={mobileMenu} setMobileMenu={setMobileMenu} onNavigate={navigate} onStateChange={changeState}>
       <main className="explorer-layout">
         <div className="map-column">
           <ErrorBoundary variant="inline" title="the map" resetKeys={[activeStateCode]}>
@@ -540,7 +761,7 @@ function App() {
           </div>
           <div className="panel-actions">
             <button className="secondary-button" disabled={!hasSelection || screeningBusy} onClick={reportCurrent}><FileText size={17} /> Report</button>
-            <button className="primary-button" disabled={!hasSelection || screeningBusy} onClick={saveCurrentSite}><Save size={17} /> {screeningBusy ? 'Finishing screen…' : currentId ? 'Update saved site' : 'Save site'}</button>
+            <button className="primary-button" disabled={!hasSelection || screeningBusy || syncStatus !== 'synced'} onClick={saveCurrentSite}><Save size={17} /> {screeningBusy ? 'Finishing screen…' : syncStatus !== 'synced' ? 'Connecting portfolio…' : currentId ? 'Update saved site' : 'Save site'}</button>
           </div>
         </aside>
       </main>
@@ -549,10 +770,12 @@ function App() {
   )
 }
 
-function AppFrame({ children, stateCode, sitesCount, active, onNavigate, onStateChange, mobileMenu, setMobileMenu }: {
+function AppFrame({ children, stateCode, sitesCount, syncStatus, onRetrySync, active, onNavigate, onStateChange, mobileMenu, setMobileMenu }: {
   children: React.ReactNode
   stateCode: string
   sitesCount: number
+  syncStatus: SyncStatus
+  onRetrySync: () => void
   active: View
   onNavigate: (view: View) => void
   onStateChange: (stateCode: string) => void
@@ -568,7 +791,7 @@ function AppFrame({ children, stateCode, sitesCount, active, onNavigate, onState
           <button aria-current={active === 'explorer' ? 'page' : undefined} className={active === 'explorer' ? 'active' : ''} onClick={() => onNavigate('explorer')}><Map size={17} /> Map explorer</button>
           <button aria-current={active === 'saved' || active === 'report' ? 'page' : undefined} className={active === 'saved' || active === 'report' ? 'active' : ''} onClick={() => onNavigate('saved')}><FileText size={17} /> Saved sites <span>{sitesCount}</span></button>
         </nav>
-        <div className="header-disclaimer"><ShieldCheck size={15} /> Saved locally · preliminary only</div>
+        <button type="button" disabled={syncStatus === 'synced' || syncStatus === 'checking'} onClick={onRetrySync} title={syncStatus === 'synced' ? 'Private portfolio is synchronized' : syncStatus === 'checking' ? 'Portfolio sync is in progress' : 'Retry private portfolio sync'} className={`header-disclaimer sync-${syncStatus}`}><ShieldCheck size={15} /> {syncStatus === 'synced' ? 'Private cloud synced' : syncStatus === 'checking' ? 'Syncing securely…' : 'Portfolio unavailable · Retry'} · preliminary only</button>
         <button className="mobile-menu-button" aria-expanded={mobileMenu} aria-controls="primary-navigation" onClick={() => setMobileMenu(!mobileMenu)} aria-label="Toggle navigation">{mobileMenu ? <X /> : <Menu />}</button>
       </header>
       {children}

@@ -1,5 +1,6 @@
 import { analyzeSite } from '../lib/scoring'
-import type { SavedSite } from '../types/site'
+import { isSavedSiteEnvelope } from './siteValidation'
+import { EMPTY_SITE_INPUTS, type SavedSite } from '../types/site'
 
 const STORAGE_KEY = 'landlens.saved-sites.v2'
 const LEGACY_KEY = 'landlens.saved-sites.v1'
@@ -15,35 +16,67 @@ function isLegacyAnalysis(analysis: SavedSite['analysis']): boolean {
   return 'flood' in metrics || 'manual' in metrics || !('floodplain' in metrics)
 }
 
-function migrateSite(site: SavedSite): SavedSite {
-  if (!isLegacyAnalysis(site.analysis)) return site
+export function migrateSite(site: SavedSite): SavedSite {
+  const normalized = {
+    ...site,
+    stateCode: site.stateCode || 'TX',
+    inputs: { ...EMPTY_SITE_INPUTS, ...site.inputs },
+  }
+  if (!isLegacyAnalysis(normalized.analysis)) {
+    return {
+      ...normalized,
+      analysis: {
+        ...normalized.analysis,
+        rawScore: normalized.analysis.rawScore ?? normalized.analysis.finalScore ?? null,
+      },
+    }
+  }
   // We do not retain old official observations on saved sites, so the
   // migrated analysis is recomputed from inputs alone. Opening the site
   // triggers a fresh official-source fetch that repopulates the analysis.
   return {
-    ...site,
-    stateCode: site.stateCode || 'TX',
-    analysis: analyzeSite(site.coordinates, site.inputs, undefined, false, null, null),
+    ...normalized,
+    analysis: analyzeSite(normalized.coordinates, normalized.inputs, undefined, false, null, null),
   }
+}
+
+export function normalizeSites(value: unknown): SavedSite[] {
+  if (!Array.isArray(value)) return []
+  const normalized: SavedSite[] = []
+  for (const candidate of value) {
+    if (!candidate || typeof candidate !== 'object') continue
+    const raw = candidate as SavedSite & { isSample?: boolean }
+    if (
+      raw.isSample ||
+      typeof raw.id !== 'string' ||
+      !/^[A-Za-z0-9_-]{1,100}$/.test(raw.id) ||
+      !raw.coordinates ||
+      !Number.isFinite(raw.coordinates.lat) ||
+      !Number.isFinite(raw.coordinates.lng) ||
+      !raw.inputs ||
+      typeof raw.inputs !== 'object' ||
+      !raw.analysis ||
+      typeof raw.analysis !== 'object'
+    ) continue
+    try {
+      const cleanSite = { ...raw }
+      delete cleanSite.isSample
+      const migrated = migrateSite(cleanSite)
+      if (isSavedSiteEnvelope(migrated)) normalized.push(migrated)
+    } catch {
+      // Skip a single corrupt record rather than discarding the portfolio.
+    }
+  }
+  return normalized
 }
 
 export function loadSites(): SavedSite[] {
   try {
     const stored = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_KEY)
     if (!stored) return []
-    const parsed = JSON.parse(stored) as Array<SavedSite & { isSample?: boolean }>
+    const parsed = JSON.parse(stored)
     if (!Array.isArray(parsed)) return []
-    const migrated: SavedSite[] = []
-    for (const raw of parsed) {
-      if (raw?.isSample) continue
-      try {
-        const cleanSite = { ...raw }
-        delete cleanSite.isSample
-        migrated.push(migrateSite(cleanSite))
-      } catch {
-        // Skip a single corrupt record rather than discarding the whole portfolio.
-      }
-    }
+    const migrated = normalizeSites(parsed)
     // Persist to the v2 key and clear the legacy key only after the new copy
     // is confirmed. Under quota/private-mode failures the legacy record may
     // be the user's only durable copy.

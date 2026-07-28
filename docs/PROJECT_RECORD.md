@@ -19,7 +19,7 @@ The first working version must let a user:
 5. Generate a 0–100 development feasibility score.
 6. Read a plain-English explanation of the score.
 7. See strengths, red flags, and unknowns.
-8. Save the site locally.
+8. Save the site to a private user-scoped portfolio.
 9. Compare saved sites.
 10. View and print a simple site report.
 
@@ -30,9 +30,9 @@ The score uses an agreed **hybrid gate + weighted score** model. First, hard gat
 ### Hard gates (any one → "Manual diligence required" verdict, no numeric rank)
 
 - Use not permitted or entitlement path unclear
-- No legal access / no viable frontage
+- Explicitly confirmed absence of public frontage, recorded easement, or another legal access path
 - Mapped regulatory floodway in likely buildable core
-- No viable water / sewer / septic path
+- Explicitly confirmed absence of a viable water or wastewater path
 - Severe on-site contamination flag (EPA FRS screen + parcel overlay)
 - Critical habitat / regulatory resource overlap requiring specialist review (USFWS ECOS + parcel overlay)
 - Net developable acreage below minimum viable yield for the intended product
@@ -206,6 +206,15 @@ The official-data provider, scoring layer, and parcel-provider interface are sep
 13. ~~Normalize and persist development-relevant assessor parcel attributes.~~ **Done: rich facts from FL/CT/MT/NY and all eight Texas county parcel sources, dedicated explorer/report surfaces, privacy filtering, scoring use for parcel zoning/utilities/frontage, unit contracts, live schema checks, and E2E persistence coverage.**
 
 ## Change log
+
+### 2026-07-27 — Evidence-safe gates, durable portfolios, and hosted service boundary
+
+- Replaced the ambiguous Road frontage and Utilities nearby inputs with four structured evidence paths: legal access, water, wastewater, and electric service/capacity. The legacy fields remain readable for old saves, but only an explicit `legalAccess: none`, `waterPath: none`, or `wastewaterPath: none` can now fire the corresponding hard gate. `SCORING_VERSION` is 4.
+- Added portfolio stages (New, Shortlist, Diligence, Hold, Reject), stage filtering, a downloadable batch template with structured-evidence columns, and complete versioned JSON backup/restore alongside CSV and GeoJSON.
+- Moved saved-site authority from browser-only storage to a user-scoped D1 repository keyed from the platform-authenticated workspace user. Writes use per-site optimistic revisions; browser storage is retained only as migration and interrupted-sync recovery. D1 schema and generated Drizzle migration ship with the Sites artifact.
+- Turned the deployed Cloudflare worker into the production service boundary. `/api/data` now uses an exact provider/tenant allowlist, rejects credentials, ports, and redirects, limits request/upstream response bytes, and maps upstream failures to gateway responses. Production clients default to that same-origin route.
+- Added security headers, authenticated portfolio route checks, worker/repository/backup/gate regressions, and GitHub Actions for deterministic PR quality gates plus separately scheduled live-provider audits. TypeScript now covers worker, build, database, and Drizzle configuration code.
+- Verification: 29 test files / 281 automated tests pass; ESLint, architecture verification, D1 migration generation, and the production TypeScript/Vite build pass.
 
 ### 2026-07-27 — Decision-first product and trust pass
 

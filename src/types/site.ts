@@ -3,6 +3,11 @@ export type IntendedUse = 'residential' | 'commercial' | 'mixed-use' | 'industri
 export type ProposedUseId = string
 export type DataStatus = 'official' | 'user' | 'unknown' | 'mock'
 export type VerdictTone = 'strong' | 'interesting' | 'research' | 'weak' | 'manual'
+export type LegalAccess = 'public-frontage' | 'recorded-easement' | 'none' | 'unknown'
+export type WaterPath = 'public-water' | 'private-well' | 'none' | 'unknown'
+export type WastewaterPath = 'public-sewer' | 'septic' | 'none' | 'unknown'
+export type ElectricService = 'capacity-confirmed' | 'nearby' | 'unavailable' | 'unknown'
+export type SiteStage = 'new' | 'shortlist' | 'diligence' | 'hold' | 'reject'
 
 export interface Coordinates {
   lat: number
@@ -16,6 +21,12 @@ export interface SiteInputs {
   estimatedPrice: string
   intendedUse: IntendedUse
   proposedUse?: ProposedUseId
+  legalAccess?: LegalAccess
+  waterPath?: WaterPath
+  wastewaterPath?: WastewaterPath
+  electricService?: ElectricService
+  // Retained for backward compatibility with v1/v2 browser saves and batch
+  // files. New UI and hard-gate decisions use the structured fields above.
   roadFrontage: TriState
   utilitiesNearby: TriState
   zoningNotes: string
@@ -106,6 +117,7 @@ export interface SiteAnalysis {
 
 export interface SavedSite {
   id: string
+  stage?: SiteStage
   stateCode: string
   coordinates: Coordinates
   inputs: SiteInputs
@@ -330,6 +342,10 @@ export const EMPTY_SITE_INPUTS: SiteInputs = {
   location: '',
   estimatedPrice: '',
   intendedUse: 'residential',
+  legalAccess: 'unknown',
+  waterPath: 'unknown',
+  wastewaterPath: 'unknown',
+  electricService: 'unknown',
   roadFrontage: 'unknown',
   utilitiesNearby: 'unknown',
   zoningNotes: '',

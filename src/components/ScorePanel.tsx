@@ -143,7 +143,7 @@ export function ScorePanel({ analysis, dirty, loading, pendingSources = 0, fetch
       )}
 
       <div className="section-heading">
-        <div><span className="eyebrow">Transparent scoring</span><h3>{hasScore ? `Why this site scored ${analysis.finalScore}` : 'Not enough verified evidence to score'}</h3></div>
+        <div><span className="eyebrow">Transparent scoring</span><h3>{analysis.gatedToManual ? 'Category evidence behind manual review' : hasScore ? `Why this site scored ${analysis.finalScore}` : 'Not enough verified evidence to score'}</h3></div>
         <span className="weight-total">{analysis.scoredWeight ?? 100}% evidence coverage</span>
       </div>
       <div className="metric-list">

@@ -2,6 +2,38 @@ import { expect, test } from '@playwright/test'
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => window.localStorage.clear())
+  const records = new Map<string, { site: unknown; revision: number }>()
+  await page.route('**/api/sites**', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (url.pathname === '/api/sites' && request.method() === 'GET') {
+      return route.fulfill({
+        contentType: 'application/json',
+        body: JSON.stringify({ records: Array.from(records.values()), ownerFingerprint: 'e2e-owner' }),
+      })
+    }
+    const siteId = url.pathname.match(/^\/api\/sites\/([^/]+)$/)?.[1]
+    if (!siteId) return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'Not found.' }) })
+    const current = records.get(siteId)
+    if (request.method() === 'PUT') {
+      const body = request.postDataJSON() as { site: unknown; expectedRevision: number }
+      if ((current?.revision ?? 0) !== body.expectedRevision) {
+        return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ currentRevision: current?.revision ?? 0 }) })
+      }
+      const revision = body.expectedRevision + 1
+      records.set(siteId, { site: body.site, revision })
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ site: body.site, revision }) })
+    }
+    if (request.method() === 'DELETE') {
+      const expectedRevision = Number(url.searchParams.get('expectedRevision'))
+      if (!current || current.revision !== expectedRevision) {
+        return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ currentRevision: current?.revision ?? 0 }) })
+      }
+      records.delete(siteId)
+      return route.fulfill({ status: 204, body: '' })
+    }
+    return route.fulfill({ status: 405, contentType: 'application/json', body: JSON.stringify({ error: 'Method not allowed.' }) })
+  })
   await page.route(/https:\/\/(?!127\.0\.0\.1)/, async (route) => {
     const url = route.request().url()
     const parsed = new URL(url)
@@ -66,9 +98,12 @@ test('saves a site, compares it, and opens its report', async ({ page }) => {
   await expect(page.getByText('Table cell: P', { exact: true })).toBeVisible()
   await page.getByLabel('Site name').fill('E2E screening tract')
   await page.getByLabel('Acres').fill('12.5')
-  await page.getByRole('button', { name: /^Yes$/ }).first().click()
+  await page.getByLabel('Legal access').selectOption('public-frontage')
+  await page.getByLabel('Water path', { exact: true }).selectOption('public-water')
+  await page.getByLabel('Wastewater path', { exact: true }).selectOption('public-sewer')
+  await page.getByLabel('Electric service', { exact: true }).selectOption('nearby')
   await page.getByRole('button', { name: /Save site/i }).click()
-  await expect(page.getByRole('status')).toContainText('Site saved to this browser')
+  await expect(page.getByRole('status')).toContainText(/Site saved/)
 
   await page.getByRole('button', { name: /Saved sites/i }).click()
   await expect(page.getByRole('heading', { name: 'Compare saved sites' })).toBeVisible()
