@@ -7,6 +7,7 @@ import { sites } from './build/sites-vite-plugin'
 const manualChunks: Record<string, string[]> = {
   'leaflet': ['leaflet', 'react-leaflet'],
   'geo-data': ['src/data/us-states-10m.json'],
+  'screening-engine': ['src/data/', 'src/lib/scoring.ts', 'src/lib/geometry.ts', 'src/lib/valuation.ts'],
 }
 
 function getManualChunk(id: string): string | undefined {

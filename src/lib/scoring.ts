@@ -7,11 +7,12 @@ import { assessJurisdictionProposedUse } from '../data/jurisdictions/registry'
 // Bumped whenever the scoring scale, weights, or category curves change in a
 // way that makes previously saved scores incomparable. Saved sites carrying an
 // older (or missing) version are flagged as outdated in the portfolio view.
-export const SCORING_VERSION = 3
+export const SCORING_VERSION = 4
 
 // Core weighted categories — weights sum to 100. See docs/PROJECT_RECORD.md.
 //
-// Score calibration: 50 is an average parcel, not a passing grade.
+// Score calibration: 50 is the neutral midpoint of this absolute screening
+// scale, not a population average or a passing grade.
 //   0–25   verified hard problem (floodway, prohibited use, severe soils)
 //  25–45   meaningful constraint (partial SFHA, conditional use, moderate soils)
 //  ~50     average / neutral
@@ -385,6 +386,45 @@ function slopeMetric(data: OfficialSiteData['slope'] | undefined, overlay?: Parc
   }
 }
 
+function hasStructuredUtilityEvidence(inputs: SiteInputs): boolean {
+  return [inputs.waterPath, inputs.wastewaterPath, inputs.electricService]
+    .some((value) => Boolean(value && value !== 'unknown'))
+}
+
+function applyUtilityEvidence(baseScore: number, inputs: SiteInputs): number {
+  if (!hasStructuredUtilityEvidence(inputs)) {
+    if (inputs.utilitiesNearby === 'yes') return Math.max(baseScore, 62)
+    if (inputs.utilitiesNearby === 'no') return Math.min(baseScore, 30)
+    return baseScore
+  }
+
+  let score = baseScore
+  const hasWater = inputs.waterPath === 'public-water' || inputs.waterPath === 'private-well'
+  const hasWastewater = inputs.wastewaterPath === 'public-sewer' || inputs.wastewaterPath === 'septic'
+  if (hasWater && hasWastewater) {
+    const publicPair = inputs.waterPath === 'public-water' && inputs.wastewaterPath === 'public-sewer'
+    score = Math.max(score, publicPair ? 66 : 56)
+  } else if (hasWater || hasWastewater) {
+    score = Math.max(score, 44)
+  }
+  if (inputs.electricService === 'capacity-confirmed') score = Math.max(score, 72)
+  if (inputs.electricService === 'nearby') score = Math.max(score, 56)
+  if (inputs.electricService === 'unavailable') score = Math.min(score, 28)
+  // Negative evidence is applied last: confirmed electric service cannot
+  // conceal an explicitly missing water or wastewater path.
+  if (inputs.waterPath === 'none' || inputs.wastewaterPath === 'none') score = Math.min(score, 12)
+  return score
+}
+
+function utilityEvidenceLabel(inputs: SiteInputs): string {
+  const labels = [
+    inputs.waterPath && inputs.waterPath !== 'unknown' ? inputs.waterPath.replace('-', ' ') : '',
+    inputs.wastewaterPath && inputs.wastewaterPath !== 'unknown' ? inputs.wastewaterPath.replace('-', ' ') : '',
+    inputs.electricService && inputs.electricService !== 'unknown' ? `electric ${inputs.electricService.replace('-', ' ')}` : '',
+  ].filter(Boolean)
+  return labels.join(' · ')
+}
+
 function utilitiesMetric(inputs: SiteInputs, official?: OfficialSiteData['utilityService'], sewer?: OfficialSiteData['sewerService'], local?: OfficialSiteData['localUtility'], parcel?: ParcelSelection): MetricResult {
   if (local?.available && local.value) {
     const v = local.value
@@ -394,8 +434,7 @@ function utilitiesMetric(inputs: SiteInputs, official?: OfficialSiteData['utilit
     // Affirmative strength: local service area corroborated by sourced EPA
     // water and sourced sewershed boundaries.
     if (v.inServiceArea && official?.value?.inWaterServiceArea && official.value.boundaryMethod === 'sourced' && sewer?.value?.inMappedSewershed && sewer.value.method === 'sourced') score = Math.max(score, 82)
-    if (inputs.utilitiesNearby === 'yes') score = Math.max(score, 72)
-    if (inputs.utilitiesNearby === 'no') score = Math.min(score, 30)
+    score = applyUtilityEvidence(score, inputs)
     return {
       category: 'utilities', label: CATEGORY_LABELS.utilities, score, weight: CATEGORY_WEIGHTS.utilities,
       status: 'official', provenance: local.provenance,
@@ -410,8 +449,7 @@ function utilitiesMetric(inputs: SiteInputs, official?: OfficialSiteData['utilit
     const unavailableCount = parcelServices.filter((service) => /\b(none|not available|unknown|no service)\b/i.test(service)).length
     const allUnavailable = unavailableCount === parcelServices.length
     let score = allUnavailable ? 28 : unavailableCount > 0 ? 45 : 58
-    if (inputs.utilitiesNearby === 'yes') score = Math.max(score, 66)
-    if (inputs.utilitiesNearby === 'no') score = Math.min(score, 30)
+    score = applyUtilityEvidence(score, inputs)
     return {
       category: 'utilities', label: CATEGORY_LABELS.utilities, score, weight: CATEGORY_WEIGHTS.utilities,
       status: 'official', provenance: parcel?.provenance,
@@ -429,8 +467,7 @@ function utilitiesMetric(inputs: SiteInputs, official?: OfficialSiteData['utilit
     const sourcedSewer = sewerMapped && sewer?.value?.method === 'sourced'
     let score = waterMapped && sewerMapped ? (sourcedWater && sourcedSewer ? 82 : 64) : waterMapped || sewerMapped ? (sourcedWater || sourcedSewer ? 55 : 45) : 25
     // Adjust based on user input if they also answered.
-    if (inputs.utilitiesNearby === 'yes') score = Math.max(score, 68)
-    if (inputs.utilitiesNearby === 'no') score = Math.min(score, 30)
+    score = applyUtilityEvidence(score, inputs)
     return {
       category: 'utilities', label: CATEGORY_LABELS.utilities, score, weight: CATEGORY_WEIGHTS.utilities,
       status: 'official', provenance: waterMapped ? official?.provenance : sewer?.provenance,
@@ -439,21 +476,57 @@ function utilitiesMetric(inputs: SiteInputs, official?: OfficialSiteData['utilit
       detail: `EPA boundaries may be modeled and may differ from actual service. A mapped area does not prove a parcel connection, capacity, allocation, extension cost, or a right to serve. Obtain written water and wastewater will-serve and capacity letters.`,
     }
   }
-  // Fall back to user input.
-  if (inputs.utilitiesNearby === 'unknown') {
+  // Fall back to structured user evidence. Legacy "utilities nearby" remains
+  // a scoring hint for old saves, but never proves that well/septic is absent.
+  if (!hasStructuredUtilityEvidence(inputs) && inputs.utilitiesNearby === 'unknown') {
     return missingMetric(
       'utilities',
-      'Utility availability and capacity need local utility service maps or EPA public water service areas, plus a will-serve / capacity letter. Select yes/no or leave unknown.',
+      'Water, wastewater, and electric paths need provider maps, field testing where applicable, and written capacity confirmation.',
     )
   }
-  const score = inputs.utilitiesNearby === 'yes' ? 62 : 20
+  const score = applyUtilityEvidence(45, inputs)
+  const structuredLabel = utilityEvidenceLabel(inputs)
+  const missingPath = inputs.waterPath === 'none' || inputs.wastewaterPath === 'none'
   return userMetric(
-    'utilities', score, `Utilities: ${inputs.utilitiesNearby}`,
-    inputs.utilitiesNearby === 'yes'
-      ? 'You indicated utilities are nearby. Capacity is still unverified.'
-      : 'You indicated utilities are not nearby — a major feasibility constraint.',
-    'EPA public water service areas may differ from actual service. "Nearby" does not prove capacity, allocation, or extension cost. A will-serve / capacity letter from each provider is required before ranking.',
+    'utilities', score, structuredLabel || `Legacy nearby answer: ${inputs.utilitiesNearby}`,
+    structuredLabel
+      ? missingPath
+        ? 'You identified no viable water or wastewater path — a hard feasibility constraint that requires correction or confirmation.'
+        : 'You identified at least part of a utility path. Capacity, permits, and connection cost remain unverified.'
+      : inputs.utilitiesNearby === 'yes'
+        ? 'A legacy answer says utilities are nearby. Individual water, wastewater, and electric paths remain unverified.'
+        : 'A legacy answer says utilities are not nearby. That does not establish that a well, septic, or extension path is impossible.',
+    'Public service boundaries and nearby infrastructure do not prove capacity, allocation, connection rights, extension cost, well yield, or septic suitability. Obtain written provider confirmation and field approvals.',
   )
+}
+
+type ResolvedAccess = 'public-frontage' | 'recorded-easement' | 'none' | 'legacy-frontage' | 'legacy-no-frontage' | 'unknown'
+
+function resolvedAccess(inputs: SiteInputs): ResolvedAccess {
+  if (inputs.legalAccess && inputs.legalAccess !== 'unknown') return inputs.legalAccess
+  if (inputs.roadFrontage === 'yes') return 'legacy-frontage'
+  if (inputs.roadFrontage === 'no') return 'legacy-no-frontage'
+  return 'unknown'
+}
+
+function applyAccessEvidence(baseScore: number, inputs: SiteInputs): number {
+  const access = resolvedAccess(inputs)
+  if (access === 'public-frontage') return Math.max(baseScore, 72)
+  if (access === 'recorded-easement') return Math.max(baseScore, 60)
+  if (access === 'none') return Math.min(baseScore, 12)
+  if (access === 'legacy-frontage') return Math.max(baseScore, 62)
+  if (access === 'legacy-no-frontage') return Math.min(baseScore, 28)
+  return baseScore
+}
+
+function accessSummary(inputs: SiteInputs): string | undefined {
+  const access = resolvedAccess(inputs)
+  if (access === 'public-frontage') return 'You reported public-road frontage. Title, driveway approval, and usable width still require verification.'
+  if (access === 'recorded-easement') return 'You reported a recorded access easement. Confirm its title status, width, maintenance rights, and development capacity.'
+  if (access === 'none') return 'You reported no legal access path — an explicit hard constraint.'
+  if (access === 'legacy-frontage') return 'A legacy answer reports road frontage; legal access remains unverified.'
+  if (access === 'legacy-no-frontage') return 'A legacy answer reports no road frontage. An easement or other legal access path may still exist.'
+  return undefined
 }
 
 function accessMetric(data: OfficialSiteData['road'] | undefined, inputs: SiteInputs, parcel?: ParcelSelection, overlay?: ParcelOverlayData['access']): MetricResult {
@@ -467,25 +540,24 @@ function accessMetric(data: OfficialSiteData['road'] | undefined, inputs: SiteIn
     if (mappedFrontage) score = Math.max(score, 72)
     // Affirmative strength: a mapped road meets the boundary AND assessor frontage.
     if (v.hasFrontage && mappedFrontage) score = Math.max(score, 88)
-    if (inputs.roadFrontage === 'yes') score = Math.max(score, 72)
-    if (inputs.roadFrontage === 'no') score = Math.min(score, 22)
+    score = applyAccessEvidence(score, inputs)
+    const userSummary = accessSummary(inputs)
     return {
       category: 'access', label: CATEGORY_LABELS.access, score, weight: CATEGORY_WEIGHTS.access,
-      status: inputs.roadFrontage === 'unknown' ? 'official' : 'user', provenance: overlay.provenance,
+      status: resolvedAccess(inputs) === 'unknown' ? 'official' : 'user', provenance: overlay.provenance,
       displayValue: v.hasFrontage
         ? `Road meets parcel · ${v.roadName}${mappedFrontage ? ` · ${mappedFrontage.toLocaleString()} ft frontage` : ''}`
         : `${d} m parcel → ${v.roadName}${mappedFrontage ? ` · ${mappedFrontage.toLocaleString()} ft frontage` : ''}`,
-      summary: inputs.roadFrontage === 'no'
-        ? 'You indicated no road frontage, which is a major constraint.'
-        : v.hasFrontage ? 'A mapped road meets the parcel boundary — likely physical frontage (legal access still unverified).'
+      summary: userSummary
+        ?? (v.hasFrontage ? 'A mapped road meets the parcel boundary — likely physical frontage (legal access still unverified).'
           : d <= 75 ? 'A mapped road is close to the parcel boundary.'
             : d <= 300 ? 'The nearest mapped road is a moderate distance from the parcel boundary.'
-              : 'No mapped road is close to the parcel boundary.',
+              : 'No mapped road is close to the parcel boundary.'),
       detail: `Minimum distance from the parcel boundary to the nearest mapped road (${v.roadName}, ${v.roadClass.toLowerCase()}), measured across the whole boundary rather than the selected point. ${v.roadCount} nearby road segment${v.roadCount === 1 ? '' : 's'} were considered. Proximity is not proof of legal access, adequate frontage, driveway approval, public maintenance, or capacity.`,
     }
   }
   if (!data?.available || !data.value) {
-    if (inputs.roadFrontage === 'unknown') {
+    if (resolvedAccess(inputs) === 'unknown') {
       if (mappedFrontage) {
         return {
           category: 'access', label: CATEGORY_LABELS.access, score: 64, weight: CATEGORY_WEIGHTS.access,
@@ -501,8 +573,8 @@ function accessMetric(data: OfficialSiteData['road'] | undefined, inputs: SiteIn
       )
     }
     return userMetric(
-      'access', inputs.roadFrontage === 'yes' ? 62 : 20, `Frontage: ${inputs.roadFrontage}`,
-      inputs.roadFrontage === 'yes' ? 'You indicated road frontage. Legal access is still unverified.' : 'You indicated no road frontage — a hard access constraint.',
+      'access', applyAccessEvidence(45, inputs), inputs.legalAccess && inputs.legalAccess !== 'unknown' ? `Legal access: ${inputs.legalAccess.replace('-', ' ')}` : `Legacy frontage answer: ${inputs.roadFrontage}`,
+      accessSummary(inputs) ?? 'Legal access remains unverified.',
       'Frontage in GIS is not legal, deeded access. Title, plats, and the road authority are binding.',
     )
   }
@@ -511,13 +583,13 @@ function accessMetric(data: OfficialSiteData['road'] | undefined, inputs: SiteIn
   if (mappedFrontage) score = Math.max(score, 70)
   // Affirmative strength: mapped road at the parcel edge AND assessor frontage.
   if (distance <= 25 && mappedFrontage) score = Math.max(score, 85)
-  if (inputs.roadFrontage === 'yes') score = Math.max(score, 70)
-  if (inputs.roadFrontage === 'no') score = Math.min(score, 22)
+  score = applyAccessEvidence(score, inputs)
+  const userSummary = accessSummary(inputs)
   return {
     category: 'access', label: CATEGORY_LABELS.access, score, weight: CATEGORY_WEIGHTS.access,
-    status: inputs.roadFrontage === 'unknown' ? 'official' : 'user', provenance: data.provenance,
+    status: resolvedAccess(inputs) === 'unknown' ? 'official' : 'user', provenance: data.provenance,
     displayValue: `${distance} m to ${data.value.roadName}${mappedFrontage ? ` · ${mappedFrontage.toLocaleString()} ft frontage` : ''}`,
-    summary: inputs.roadFrontage === 'no' ? 'You indicated no road frontage, which is a major constraint.' : distance <= 75 ? 'A Census-mapped road is close to the selected point.' : distance <= 300 ? 'A mapped road is nearby, but access may require additional work.' : 'No Census-mapped road was found close to the selected point.',
+    summary: userSummary ?? (distance <= 75 ? 'A Census-mapped road is close to the selected point.' : distance <= 300 ? 'A mapped road is nearby, but access may require additional work.' : 'No Census-mapped road was found close to the selected point.'),
     detail: `${data.value.roadName} is classified as a ${data.value.roadClass.toLowerCase()} road. Proximity is not proof of legal access, adequate frontage, driveway approval, public maintenance, or capacity.`,
   }
 }
@@ -867,8 +939,8 @@ function evaluateHardGates(metrics: Record<ScoreCategory, MetricResult>, inputs:
     {
       id: 'legal-access',
       label: 'Legal access & viable frontage',
-      reason: 'No road frontage was reported. A landlocked or inaccessible parcel cannot be developed without an access easement or dedication.',
-      triggered: inputs.roadFrontage === 'no',
+      reason: 'You explicitly identified no legal access path. Development requires public frontage, a valid access easement, or another recorded right of access.',
+      triggered: inputs.legalAccess === 'none',
     },
     {
       id: 'floodway-in-core',
@@ -879,8 +951,10 @@ function evaluateHardGates(metrics: Record<ScoreCategory, MetricResult>, inputs:
     {
       id: 'utility-path',
       label: 'Viable water / sewer / septic path',
-      reason: 'You indicated utilities are not nearby and no viable septic/well path has been identified.',
-      triggered: inputs.utilitiesNearby === 'no',
+      reason: inputs.waterPath === 'none'
+        ? 'You explicitly identified no viable public-water or private-well path.'
+        : 'You explicitly identified no viable public-sewer or septic path.',
+      triggered: inputs.waterPath === 'none' || inputs.wastewaterPath === 'none',
     },
     {
       id: 'contamination',
@@ -1145,13 +1219,15 @@ export function analyzeSite(_coordinates: Coordinates, inputs: SiteInputs, offic
     if (metric.status !== 'unknown') continue
     unknowns.push(`${metric.label} could not be verified from an official source.`)
   }
-  if (inputs.utilitiesNearby === 'unknown') unknowns.push('Utility availability and capacity are unknown.')
+  if (!inputs.waterPath || inputs.waterPath === 'unknown') unknowns.push('The public-water or private-well path has not been verified.')
+  if (!inputs.wastewaterPath || inputs.wastewaterPath === 'unknown') unknowns.push('The public-sewer or septic path has not been verified.')
+  if (!inputs.electricService || inputs.electricService === 'unknown') unknowns.push('Electric availability and capacity have not been verified.')
   if (official?.utilityService?.value?.boundaryMethod === 'modeled') unknowns.push('EPA drinking-water service at this point is based on a modeled boundary, not a utility-supplied boundary.')
   if (official?.sewerService?.value?.method === 'modeled') unknowns.push('EPA wastewater coverage at this point is modeled and does not establish a parcel sewer connection.')
   if (official?.broadband?.available) unknowns.push('Exact FCC provider and speed availability must be verified in the National Broadband Map; LandLens does not redistribute the licensed Location Fabric.')
   if (!official?.zoning?.available && !parcel?.facts?.zoning && !inputs.zoningNotes.trim()) unknowns.push('Zoning and future land use have not been verified.')
   if (inputs.proposedUse && exactJurisdictionUse?.status === 'unresolved') unknowns.push('The selected proposed use could not be resolved for the mapped jurisdiction.')
-  if (inputs.roadFrontage === 'unknown') unknowns.push('Legal road frontage has not been verified.')
+  if (!inputs.legalAccess || inputs.legalAccess === 'unknown') unknowns.push('Legal access has not been verified from title, plat, or recorded easement evidence.')
   if (metrics.market.status === 'official' && inputs.intendedUse !== 'residential' && inputs.intendedUse !== 'mixed-use') {
     unknowns.push(`Census BPS permits are a residential-structure signal; for ${inputs.intendedUse} use, a market study of ${inputs.intendedUse === 'commercial' ? 'retail/commercial rents, vacancy, and household income' : inputs.intendedUse === 'industrial' ? 'industrial vacancy, lease rates, and employment' : 'intended-use demand and absorption'} is still needed.`)
   }

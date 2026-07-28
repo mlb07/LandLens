@@ -12,7 +12,7 @@ npm run dev
 Open the local URL printed by Vite. A production build can be generated with `npm run build`.
 
 ```bash
-npm run test       # run 255 unit/provider/component tests
+npm run test       # run 281 unit/provider/component/worker tests
 npm run lint       # eslint
 npm run build      # tsc + vite build
 npm run test:e2e   # browser save → compare → report regression test
@@ -60,14 +60,16 @@ Your own rankings and exports stay untracked by git.
 
 ## Production data proxy
 
-Public GIS services are intentionally accessed through one client boundary. For a production deployment, run the included proxy alongside the static app and set `VITE_DATA_PROXY_URL` to its `/api/data` endpoint at build time:
+Production builds route public GIS requests through the same-origin Cloudflare worker at `/api/data`. The worker accepts only registered LandLens providers, rejects redirects, bounds request and response bodies, and returns explicit gateway errors. Local development calls providers directly by default.
+
+The standalone Node proxy remains available for non-Sites deployments:
 
 ```bash
 npm run proxy
-VITE_DATA_PROXY_URL=https://data.example.com/api/data npm run build
+VITE_DATA_PROXY_URL=http://localhost:8787/api/data npm run dev
 ```
 
-`server/data-proxy.mjs` only permits LandLens provider hosts, adds a five-minute bounded cache, applies a per-client rate limit, rejects oversized requests, and exposes `/health`. Set `LANDLENS_ALLOWED_ORIGIN` to the deployed frontend origin and use platform-managed logging/monitoring. The proxy is a reliability layer, not an authorization to reuse any provider beyond its terms of service.
+Saved portfolios use a user-scoped D1 repository in Sites. Browser storage is only a migration and interrupted-sync recovery buffer. Full versioned JSON backup/restore remains available from the portfolio.
 
 ## MVP capabilities
 
@@ -77,6 +79,8 @@ VITE_DATA_PROXY_URL=https://data.example.com/api/data npm run build
 - Exact screening buildable envelope: floodway, wetlands, interpolated slope over 20%, mapped easement/ROW polygons, and setbacks are unioned cell-by-cell on one deterministic parcel grid so overlaps count once. Soil shares and title-only easement flags are visibly separated as non-spatial aggregate adjustments
 - Hybrid gate + 14-category feasibility score on an **absolute 0–100 scale**: 100 is a parcel sitting at the top of every category curve, 0 one at the bottom of all of them, so a score means the same thing in every session rather than a position in a modeled population. Categories combine by **weighted geometric mean**, so one weak axis drags the result instead of being averaged away by strong ones — reaching the top requires being good everywhere. Hard-gate manual-diligence routing, a weighted regional-hazards category (sea-level rise, wildfire, radon), and a weight-scaled confidence penalty
 - All 14 scoring categories wired to data sources — no fabricated values, no neutral fallbacks
+- Evidence-accurate access and utility inputs: public frontage versus recorded easement, public water versus well, sewer versus septic, and electric availability/capacity. Hard gates fire only from an explicitly missing legal or utility path
+- Private user-scoped cloud portfolios with optimistic concurrency, workflow stages, full JSON backup/restore, CSV/GeoJSON export, and batch CSV templates
 - Cost of buildable land: price per net-developable acre (falls back to gross acres) with a comparison to the assessor's land value — surfaced in the analysis, the report, the portfolio comparison, and CSV/GeoJSON exports
 - Resilient by design: React error boundaries isolate a failure to a single region (map, analysis, report, or portfolio) instead of white-screening, with automatic recovery on navigation; a single corrupt saved record can never take down the whole portfolio; and a full browser-storage quota is reported to the user (with a proactive near-limit warning) instead of silently dropping the save
 - Exact parcel outlining and source-backed name/acreage autofill through 58 verified public adapters, including new Sonoma County (CA), Wyandotte County (KS), and statewide Mississippi sources

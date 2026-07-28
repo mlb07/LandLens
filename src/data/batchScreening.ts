@@ -1,5 +1,5 @@
 import { analyzeSite } from '../lib/scoring'
-import { EMPTY_SITE_INPUTS, type IntendedUse, type SavedSite, type SiteInputs } from '../types/site'
+import { EMPTY_SITE_INPUTS, type ElectricService, type IntendedUse, type LegalAccess, type SavedSite, type SiteInputs, type WastewaterPath, type WaterPath } from '../types/site'
 import { jurisdictionSetbackStandards } from './jurisdictions/setbackStandards'
 import { fetchOfficialSiteData } from './officialDataProvider'
 import { fetchParcelOverlays, recomputeSetbackAndNetDevelopable } from './parcelOverlayProvider'
@@ -17,6 +17,10 @@ export interface BatchScreeningRow {
   acres?: string
   estimatedPrice?: string
   notes?: string
+  legalAccess?: LegalAccess
+  waterPath?: WaterPath
+  wastewaterPath?: WastewaterPath
+  electricService?: ElectricService
 }
 
 export interface BatchScreeningResult {
@@ -27,6 +31,10 @@ export interface BatchScreeningResult {
 
 const REQUIRED_HEADERS = ['name', 'latitude', 'longitude'] as const
 const ALLOWED_USES = new Set<IntendedUse>(['residential', 'commercial', 'mixed-use', 'industrial', 'other'])
+const ALLOWED_ACCESS = new Set<LegalAccess>(['public-frontage', 'recorded-easement', 'none', 'unknown'])
+const ALLOWED_WATER = new Set<WaterPath>(['public-water', 'private-well', 'none', 'unknown'])
+const ALLOWED_WASTEWATER = new Set<WastewaterPath>(['public-sewer', 'septic', 'none', 'unknown'])
+const ALLOWED_ELECTRIC = new Set<ElectricService>(['capacity-confirmed', 'nearby', 'unavailable', 'unknown'])
 
 function parseCsvRecords(text: string): string[][] {
   const rows: string[][] = []
@@ -68,12 +76,24 @@ export function parseBatchCsv(text: string, maxRows = 100): BatchScreeningRow[] 
     if (!ALLOWED_USES.has(intendedUseRaw as IntendedUse)) throw new Error(`Row ${rowNumber}: intended_use must be residential, commercial, mixed-use, industrial, or other.`)
     const name = value(record, 'name')
     if (!name) throw new Error(`Row ${rowNumber}: name is required.`)
+    const legalAccess = value(record, 'legal_access').toLowerCase() || undefined
+    const waterPath = value(record, 'water_path').toLowerCase() || undefined
+    const wastewaterPath = value(record, 'wastewater_path').toLowerCase() || undefined
+    const electricService = value(record, 'electric_service').toLowerCase() || undefined
+    if (legalAccess && !ALLOWED_ACCESS.has(legalAccess as LegalAccess)) throw new Error(`Row ${rowNumber}: legal_access is invalid.`)
+    if (waterPath && !ALLOWED_WATER.has(waterPath as WaterPath)) throw new Error(`Row ${rowNumber}: water_path is invalid.`)
+    if (wastewaterPath && !ALLOWED_WASTEWATER.has(wastewaterPath as WastewaterPath)) throw new Error(`Row ${rowNumber}: wastewater_path is invalid.`)
+    if (electricService && !ALLOWED_ELECTRIC.has(electricService as ElectricService)) throw new Error(`Row ${rowNumber}: electric_service is invalid.`)
     return {
       rowNumber, name, latitude, longitude, intendedUse: intendedUseRaw as IntendedUse,
       location: value(record, 'location') || undefined,
       acres: value(record, 'acres') || undefined,
       estimatedPrice: value(record, 'estimated_price') || undefined,
       notes: value(record, 'notes') || undefined,
+      legalAccess: legalAccess as LegalAccess | undefined,
+      waterPath: waterPath as WaterPath | undefined,
+      wastewaterPath: wastewaterPath as WastewaterPath | undefined,
+      electricService: electricService as ElectricService | undefined,
     }
   })
 }
@@ -98,6 +118,10 @@ async function screenOne(row: BatchScreeningRow, signal?: AbortSignal): Promise<
       estimatedPrice: row.estimatedPrice ?? '',
       intendedUse: row.intendedUse,
       notes: row.notes ?? '',
+      legalAccess: row.legalAccess ?? 'unknown',
+      waterPath: row.waterPath ?? 'unknown',
+      wastewaterPath: row.wastewaterPath ?? 'unknown',
+      electricService: row.electricService ?? 'unknown',
     }
     let overlays = parcel.status === 'found' && parcel.boundary
       ? await fetchParcelOverlays(parcel.boundary, signal, undefined, state.code, coordinates)
@@ -109,7 +133,7 @@ async function screenOne(row: BatchScreeningRow, signal?: AbortSignal): Promise<
     const analysis = analyzeSite(coordinates, inputs, official, parcel.status === 'found', overlays, hazards, parcel)
     const now = new Date().toISOString()
     const site: SavedSite = {
-      id: crypto.randomUUID(), stateCode: state.code, coordinates, inputs, analysis,
+      id: crypto.randomUUID(), stage: 'new', stateCode: state.code, coordinates, inputs, analysis,
       screeningArea: parcel.status === 'found' && parcel.boundary
         ? { kind: 'parcel', provider: parcel.provenance?.source, boundary: parcel.boundary }
         : { kind: 'point' },
@@ -226,4 +250,3 @@ export async function rescreenSites(
   await Promise.all(Array.from({ length: workerCount }, () => worker()))
   return results
 }
-
