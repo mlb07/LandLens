@@ -69,5 +69,14 @@ describe('site exports', () => {
     expect(props?.pricePerAcre).toBe(100_000)
     expect(props?.priceAcreBasis).toBe('net')
   })
-})
 
+  it.each(['=HYPERLINK("https://bad.test")', '+1+1', '-2+3', '@SUM(A1:A2)', '\t=CMD()'])(
+    'neutralizes spreadsheet formulas in exported text: %s',
+    (name) => {
+      const unsafe = site()
+      unsafe.inputs.name = name
+      const csv = sitesToCsv([unsafe])
+      expect(csv).toContain(`'${name}`.replace(/"/g, '""'))
+    },
+  )
+})

@@ -201,6 +201,7 @@ describe('storage', () => {
     const loaded = loadSites()
     expect(loaded).toHaveLength(1)
     expect(loaded[0].inputs.name).toBe('Old Austin site')
+    expect(localStorage.getItem(STORAGE_KEY_V1)).not.toBeNull()
     spy.mockRestore()
   })
 })

@@ -1,10 +1,12 @@
 /// <reference types="vitest/config" />
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import { cloudflare } from '@cloudflare/vite-plugin'
+import { sites } from './build/sites-vite-plugin'
 
 const manualChunks: Record<string, string[]> = {
   'leaflet': ['leaflet', 'react-leaflet'],
-  'geo-data': ['./src/data/us-states-10m.json'],
+  'geo-data': ['src/data/us-states-10m.json'],
 }
 
 function getManualChunk(id: string): string | undefined {
@@ -14,8 +16,27 @@ function getManualChunk(id: string): string | undefined {
 }
 
 // https://vite.dev/config/
-export default defineConfig({
-  plugins: [react()],
+export default defineConfig(({ command }) => ({
+  plugins: [
+    react(),
+    ...(command === 'build'
+      ? [
+          sites(),
+          cloudflare({
+            viteEnvironment: { name: 'server' },
+            config: {
+              main: './worker/index.ts',
+              compatibility_date: '2026-07-27',
+              compatibility_flags: ['nodejs_compat'],
+              assets: {
+                binding: 'ASSETS',
+                not_found_handling: 'single-page-application',
+              },
+            },
+          }),
+        ]
+      : []),
+  ],
   build: {
     rollupOptions: {
       output: {
@@ -29,4 +50,4 @@ export default defineConfig({
     setupFiles: ['./src/test/setup.ts'],
     exclude: ['e2e/**', 'node_modules/**', 'dist/**'],
   },
-})
+}))
