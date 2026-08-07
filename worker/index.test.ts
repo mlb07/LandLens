@@ -70,6 +70,20 @@ describe('production worker', () => {
     expect(response.status).toBe(400)
   })
 
+  it('rate-limits repeated public proxy requests from one client', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}', { status: 200 }))
+    const target = encodeURIComponent('https://epqs.nationalmap.gov/v1/json?x=1')
+    const request = () => new Request(`https://landlens.test/api/data?url=${target}`, {
+      headers: { 'CF-Connecting-IP': '203.0.113.42' },
+    })
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+      expect((await worker.fetch(request(), environment())).status).toBe(200)
+    }
+    const limited = await worker.fetch(request(), environment())
+    expect(limited.status).toBe(429)
+    expect(limited.headers.get('Retry-After')).toBeTruthy()
+  })
+
   it('does not follow provider redirects', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 302, headers: { Location: 'https://evil.test' } }))
     const target = encodeURIComponent('https://epqs.nationalmap.gov/v1/json?x=1')
