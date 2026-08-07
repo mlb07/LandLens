@@ -1,0 +1,25 @@
+name,rank,typical,notes
+# PREFERRED FORMAT — a total order. Sort your parcels best to worst and number
+# them 1..N with no ties. Ranking carries far more ordering information per
+# parcel than grading does, and you cannot drift: "is this one better than that
+# one" stays consistent in a way that "is this a 4" does not.
+#
+# typical = yes on the parcels you consider unremarkable for your market.
+# Mark at least 3. This is a separate question from ordering: a correctly
+# ordered list can still sit entirely too high, and these parcels are what test
+# whether 50 really is the average.
+#
+# Rank BEFORE looking at LandLens scores, or this measures your memory of the
+# scores rather than the model. "name" must match the exported portfolio CSV.
+#
+# If ranking N parcels is too tedious, use a "rating" column instead (any
+# scale, higher = better) — the script accepts it and reports Kendall tau-b,
+# which corrects for the ties that coarse grading creates.
+#
+# Delete these comments and the examples, then add your own parcels.
+Example Highway Pad,1,no,flat with highway frontage and city water
+Example Creek Tract,2,no,good land but access needs a survey
+Example County Rd Parcel,3,yes,unremarkable for this county
+Example Prairie 80,4,yes,nothing wrong with it and nothing special
+Example Back Forty,5,no,long way to any utility
+Example Bottomland 40,6,no,most of it is in the floodway

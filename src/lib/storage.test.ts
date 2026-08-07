@@ -133,13 +133,24 @@ describe('storage', () => {
   it('skips a single corrupt record instead of dropping the whole portfolio', () => {
     // A legacy-shaped record whose migration recompute will throw (null inputs).
     const corrupt = { id: 'bad', stateCode: 'TX', coordinates: { lat: 1, lng: 1 }, inputs: null, analysis: { metrics: { flood: {} } } }
-    // A current v2 record (has a floodplain metric) that loads untouched.
-    const healthy = { id: 'good', stateCode: 'TX', coordinates: { lat: 30, lng: -97 }, inputs: { name: 'Fine' }, analysis: { metrics: { floodplain: { score: 90 } } }, screeningArea: { kind: 'point' }, createdAt: '', updatedAt: '' }
+    const healthy = { ...makeLegacySite(), id: 'good' }
     localStorage.setItem(STORAGE_KEY_V2, JSON.stringify([corrupt, healthy]))
 
     const loaded = loadSites()
     expect(loaded).toHaveLength(1)
     expect(loaded[0].id).toBe('good')
+  })
+
+  it('rejects invalid identifiers, coordinates, timestamps, and input enums', () => {
+    const base = makeLegacySite()
+    const candidates = [
+      { ...base, id: 'contains spaces' },
+      { ...base, id: 'bad-lat', coordinates: { lat: 91, lng: -97 } },
+      { ...base, id: 'bad-time', updatedAt: 'sometime later' },
+      { ...base, id: 'bad-use', inputs: { ...base.inputs, intendedUse: 'castle' } },
+    ]
+    localStorage.setItem(STORAGE_KEY_V2, JSON.stringify(candidates))
+    expect(loadSites()).toEqual([])
   })
 
   it('returns an empty portfolio for malformed (non-array) stored data', () => {
@@ -201,6 +212,7 @@ describe('storage', () => {
     const loaded = loadSites()
     expect(loaded).toHaveLength(1)
     expect(loaded[0].inputs.name).toBe('Old Austin site')
+    expect(localStorage.getItem(STORAGE_KEY_V1)).not.toBeNull()
     spy.mockRestore()
   })
 })

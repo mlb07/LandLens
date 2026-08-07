@@ -20,6 +20,7 @@ interface SearchResult {
 }
 
 type SelectLocation = (coordinates: Coordinates, stateCode: string) => void
+type ScreeningLayer = 'parcel' | 'buildable' | 'floodway' | 'sfha' | 'wetlands' | 'habitat'
 
 // Convert per-feature polygon rings (number[][][][] — array of multi-ring
 // polygons) to a GeoJSON FeatureCollection for Leaflet rendering.
@@ -111,9 +112,10 @@ function ParcelViewport({ parcel }: { parcel?: ParcelSelection }) {
   return null
 }
 
-export function MapExplorer({ stateCode, coordinates, parcel, parcelLoading, overlays, onSelect, onLocationLabel }: {
+export function MapExplorer({ stateCode, coordinates, selected, parcel, parcelLoading, overlays, onSelect, onLocationLabel }: {
   stateCode: string
   coordinates: Coordinates
+  selected: boolean
   parcel?: ParcelSelection
   parcelLoading: boolean
   overlays?: ParcelOverlayData | null
@@ -125,6 +127,9 @@ export function MapExplorer({ stateCode, coordinates, parcel, parcelLoading, ove
   const [searching, setSearching] = useState(false)
   const [error, setError] = useState('')
   const [layer, setLayer] = useState<'street' | 'terrain'>('street')
+  const [visibleLayers, setVisibleLayers] = useState<Record<ScreeningLayer, boolean>>({
+    parcel: true, buildable: true, floodway: true, sfha: true, wetlands: true, habitat: true,
+  })
   const mapRef = useRef<L.Map | null>(null)
   const state = getStateDefinition(stateCode)
   const parcelFeature = parcel?.status === 'found' && parcel.boundary
@@ -142,11 +147,20 @@ export function MapExplorer({ stateCode, coordinates, parcel, parcelLoading, ove
     const geometry = overlays?.buildableEnvelope.value?.geometry
     return geometry ? { type: 'Feature' as const, properties: {}, geometry } : null
   }, [overlays?.buildableEnvelope.value?.geometry])
+  const screeningLayers: Array<{ id: ScreeningLayer; label: string; present: boolean }> = [
+    { id: 'parcel', label: 'Parcel', present: Boolean(parcelFeature) },
+    { id: 'buildable', label: 'Screened net area', present: Boolean(buildableGeo) },
+    { id: 'floodway', label: 'Floodway', present: Boolean(floodwayGeo) },
+    { id: 'sfha', label: 'Flood hazard', present: Boolean(sfhaGeo) },
+    { id: 'wetlands', label: 'Wetlands', present: Boolean(wetlandsGeo) },
+    { id: 'habitat', label: 'Critical habitat', present: Boolean(habitatGeo) },
+  ]
+  const activeScreeningLayers = screeningLayers.filter((item) => item.present)
 
   const parcelStatusLabel = parcelLoading
     ? 'Finding parcel…'
     : parcel?.status === 'found'
-      ? 'Official parcel outlined'
+      ? 'Public parcel outline found'
       : parcel?.status === 'none' && parcel.message.startsWith('No tax parcel')
         ? 'Click inside a parcel—not a street'
         : parcel?.status === 'none'
@@ -211,12 +225,30 @@ export function MapExplorer({ stateCode, coordinates, parcel, parcelLoading, ove
         )}
       </div>
       <div className="map-layer-control">
-        <button type="button" onClick={() => setLayer(layer === 'street' ? 'terrain' : 'street')}>
-          <Layers size={17} /><span>{layer === 'street' ? 'Terrain' : 'Streets'}</span>
+        <button type="button" aria-label={`Switch basemap to ${layer === 'street' ? 'terrain' : 'streets'}`} onClick={() => setLayer(layer === 'street' ? 'terrain' : 'street')}>
+          <Layers size={17} /><span><small>Basemap</small>{layer === 'street' ? 'Terrain' : 'Streets'}</span>
         </button>
       </div>
-      <div className={`parcel-map-status ${parcelLoading ? 'loading' : parcel?.status || 'unsupported'}`}><ScanLine size={14} />{parcelStatusLabel}</div>
-      <div className="map-instruction"><LocateFixed size={15} /> Drag to explore · click land to select and analyze</div>
+      {selected && <div className={`parcel-map-status ${parcelLoading ? 'loading' : parcel?.status || 'unsupported'}`} title={parcel?.provenance?.source}><ScanLine size={14} />{parcelStatusLabel}</div>}
+      {activeScreeningLayers.length > 0 && (
+        <div className="map-overlay-legend" aria-label="Screening map layers">
+          <strong>Screening layers</strong>
+          <div>
+            {activeScreeningLayers.map((item) => (
+              <button
+                type="button"
+                key={item.id}
+                className={visibleLayers[item.id] ? 'active' : ''}
+                aria-pressed={visibleLayers[item.id]}
+                onClick={() => setVisibleLayers((current) => ({ ...current, [item.id]: !current[item.id] }))}
+              >
+                <i className={item.id} />{item.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      <div className="map-instruction"><LocateFixed size={15} /> Pan to explore · click land to select and screen</div>
       <MapContainer ref={mapRef} center={[coordinates.lat, coordinates.lng]} zoom={6} minZoom={3} className="main-map" zoomControl worldCopyJump>
         {layer === 'street' ? (
           <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · State boundaries: U.S. Census Bureau' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
@@ -224,16 +256,16 @@ export function MapExplorer({ stateCode, coordinates, parcel, parcelLoading, ove
           <TileLayer attribution='Map data &copy; OpenStreetMap contributors, SRTM | Map style &copy; OpenTopoMap · State boundaries: U.S. Census Bureau' url="https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png" />
         )}
         <GeoJSON key={stateCode} data={getStateFeature(stateCode)} style={{ color: '#176b4b', weight: 1.5, opacity: 0.7, fillColor: '#7caf95', fillOpacity: 0.05, dashArray: '5 5' }} interactive={false} />
-        {parcelFeature && <GeoJSON key={parcel?.id || `${coordinates.lat}-${coordinates.lng}`} data={parcelFeature} style={{ color: '#d86b16', weight: 4, opacity: 1, fillColor: '#f59f45', fillOpacity: 0.22 }} interactive={false} />}
-        {buildableGeo && <GeoJSON key="buildable-envelope" data={buildableGeo} style={{ color: '#087f5b', weight: 0.35, opacity: 0.45, fillColor: '#20c997', fillOpacity: 0.34 }} interactive={false} />}
+        {parcelFeature && visibleLayers.parcel && <GeoJSON key={parcel?.id || `${coordinates.lat}-${coordinates.lng}`} data={parcelFeature} style={{ color: '#d86b16', weight: 4, opacity: 1, fillColor: '#f59f45', fillOpacity: 0.22 }} interactive={false} />}
+        {buildableGeo && visibleLayers.buildable && <GeoJSON key="buildable-envelope" data={buildableGeo} style={{ color: '#008b9a', weight: 1.2, opacity: 0.8, fillColor: '#49d6e7', fillOpacity: 0.34 }} interactive={false} />}
         {/* Constraint polygon overlays — FEMA floodway (red), SFHA (blue), NWI wetlands (green), USFWS critical habitat (purple) */}
-        {floodwayGeo && <GeoJSON key="floodway" data={floodwayGeo} style={{ color: '#c92a2a', weight: 2, opacity: 0.9, fillColor: '#c92a2a', fillOpacity: 0.35 }} interactive={false} />}
-        {sfhaGeo && <GeoJSON key="sfha" data={sfhaGeo} style={{ color: '#1971c2', weight: 1, opacity: 0.7, fillColor: '#1971c2', fillOpacity: 0.15 }} interactive={false} />}
-        {wetlandsGeo && <GeoJSON key="wetlands" data={wetlandsGeo} style={{ color: '#2f9e44', weight: 1, opacity: 0.7, fillColor: '#2f9e44', fillOpacity: 0.3 }} interactive={false} />}
-        {habitatGeo && <GeoJSON key="habitat" data={habitatGeo} style={{ color: '#9c36b5', weight: 2, opacity: 0.9, fillColor: '#9c36b5', fillOpacity: 0.3 }} interactive={false} />}
-        <Marker position={[coordinates.lat, coordinates.lng]} icon={markerIcon} draggable eventHandlers={{ dragend: (event) => { const point = event.target.getLatLng(); const next = { lat: point.lat, lng: point.lng }; const nextState = findStateForPoint(next); if (nextState) onSelect(next, nextState.code); else event.target.setLatLng(coordinates) } }}>
+        {floodwayGeo && visibleLayers.floodway && <GeoJSON key="floodway" data={floodwayGeo} style={{ color: '#c92a2a', weight: 2, opacity: 0.9, fillColor: '#c92a2a', fillOpacity: 0.35 }} interactive={false} />}
+        {sfhaGeo && visibleLayers.sfha && <GeoJSON key="sfha" data={sfhaGeo} style={{ color: '#1971c2', weight: 1, opacity: 0.7, fillColor: '#1971c2', fillOpacity: 0.15 }} interactive={false} />}
+        {wetlandsGeo && visibleLayers.wetlands && <GeoJSON key="wetlands" data={wetlandsGeo} style={{ color: '#2f9e44', weight: 1, opacity: 0.7, fillColor: '#2f9e44', fillOpacity: 0.3 }} interactive={false} />}
+        {habitatGeo && visibleLayers.habitat && <GeoJSON key="habitat" data={habitatGeo} style={{ color: '#9c36b5', weight: 2, opacity: 0.9, fillColor: '#9c36b5', fillOpacity: 0.3 }} interactive={false} />}
+        {selected && <Marker position={[coordinates.lat, coordinates.lng]} icon={markerIcon} draggable eventHandlers={{ dragend: (event) => { const point = event.target.getLatLng(); const next = { lat: point.lat, lng: point.lng }; const nextState = findStateForPoint(next); if (nextState) onSelect(next, nextState.code); else event.target.setLatLng(coordinates) } }}>
           <Tooltip permanent direction="top" offset={[0, -38]}>Selected site</Tooltip>
-        </Marker>
+        </Marker>}
         <MapEvents onSelect={onSelect} />
         <StateViewport stateCode={stateCode} />
         <ParcelViewport parcel={parcel} />

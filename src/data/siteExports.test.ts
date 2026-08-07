@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { analyzeSite } from '../lib/scoring'
 import { EMPTY_SITE_INPUTS, type SavedSite } from '../types/site'
-import { sitesToCsv, sitesToGeoJson } from './siteExports'
+import { parseSitesBackup, sitesToBackup, sitesToCsv, sitesToGeoJson } from './siteExports'
 
 const boundary = {
   type: 'Polygon' as const,
@@ -27,11 +27,19 @@ function site(): SavedSite {
 
 describe('site exports', () => {
   it('exports portfolio fields and safely quotes CSV values', () => {
-    const csv = sitesToCsv([site()])
+    const saved = site()
+    saved.stage = 'shortlist'
+    saved.inputs.legalAccess = 'recorded-easement'
+    saved.inputs.waterPath = 'private-well'
+    saved.inputs.wastewaterPath = 'septic'
+    saved.inputs.electricService = 'nearby'
+    const csv = sitesToCsv([saved])
     expect(csv).toContain('adjusted_net_acres')
+    expect(csv).toContain('legal_access')
     expect(csv).toContain('shared-grid-union')
     expect(csv).toContain('"North, ""Test"" Tract"')
     expect(csv).toContain('9.5')
+    expect(csv).toContain('recorded-easement,private-well,septic,nearby')
   })
 
   it('exports point, parcel, and buildable-envelope GeoJSON features', () => {
@@ -69,5 +77,31 @@ describe('site exports', () => {
     expect(props?.pricePerAcre).toBe(100_000)
     expect(props?.priceAcreBasis).toBe('net')
   })
-})
 
+  it('round-trips a complete versioned portfolio backup', () => {
+    const saved = site()
+    saved.stage = 'diligence'
+    const restored = parseSitesBackup(sitesToBackup([saved]))
+    expect(restored).toHaveLength(1)
+    expect(restored[0].id).toBe(saved.id)
+    expect(restored[0].stage).toBe('diligence')
+    expect(restored[0].buildableEnvelope?.adjustedNetAcres).toBe(9.5)
+  })
+
+  it('rejects malformed, duplicate, and future-version backups', () => {
+    expect(() => parseSitesBackup('{bad')).toThrow('valid JSON')
+    const saved = site()
+    expect(() => parseSitesBackup(JSON.stringify({ format: 'landlens-portfolio', version: 1, sites: [saved, saved] }))).toThrow('duplicate')
+    expect(() => parseSitesBackup(JSON.stringify({ format: 'landlens-portfolio', version: 2, sites: [] }))).toThrow('Unsupported')
+  })
+
+  it.each(['=HYPERLINK("https://bad.test")', '+1+1', '-2+3', '@SUM(A1:A2)', '\t=CMD()'])(
+    'neutralizes spreadsheet formulas in exported text: %s',
+    (name) => {
+      const unsafe = site()
+      unsafe.inputs.name = name
+      const csv = sitesToCsv([unsafe])
+      expect(csv).toContain(`'${name}`.replace(/"/g, '""'))
+    },
+  )
+})
