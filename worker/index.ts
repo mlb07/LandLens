@@ -36,6 +36,16 @@ interface StoredRow {
 const MAX_SITE_BYTES = 2_000_000
 const MAX_PROXY_REQUEST_BYTES = 200_000
 const MAX_PROXY_RESPONSE_BYTES = 8_000_000
+const PROXY_REQUESTS_PER_MINUTE = 120
+const PROXY_RATE_WINDOW_MS = 60_000
+const MAX_TRACKED_PROXY_CLIENTS = 10_000
+
+interface ProxyRateEntry {
+  count: number
+  windowStartedAt: number
+}
+
+const proxyRateEntries = new Map<string, ProxyRateEntry>()
 
 const CREATE_SAVED_SITES = `CREATE TABLE IF NOT EXISTS saved_sites (
   owner_key TEXT NOT NULL,
@@ -318,6 +328,27 @@ async function readBoundedResponse(response: Response): Promise<string> {
 
 async function dataProxy(request: Request): Promise<Response> {
   if (!['GET', 'POST'].includes(request.method)) return json({ error: 'Method not allowed.' }, 405, { Allow: 'GET, POST' })
+  const now = Date.now()
+  const client = request.headers.get('CF-Connecting-IP')?.trim() || 'unidentified-client'
+  const previousRate = proxyRateEntries.get(client)
+  const rate = !previousRate || now - previousRate.windowStartedAt >= PROXY_RATE_WINDOW_MS
+    ? { count: 1, windowStartedAt: now }
+    : { ...previousRate, count: previousRate.count + 1 }
+  proxyRateEntries.set(client, rate)
+  if (proxyRateEntries.size > MAX_TRACKED_PROXY_CLIENTS) {
+    for (const [key, entry] of proxyRateEntries) {
+      if (now - entry.windowStartedAt >= PROXY_RATE_WINDOW_MS) proxyRateEntries.delete(key)
+      if (proxyRateEntries.size <= MAX_TRACKED_PROXY_CLIENTS) break
+    }
+  }
+  if (rate.count > PROXY_REQUESTS_PER_MINUTE) {
+    const retryAfter = Math.max(1, Math.ceil((rate.windowStartedAt + PROXY_RATE_WINDOW_MS - now) / 1000))
+    return json(
+      { error: 'Public data request limit reached. Please wait before screening more land.' },
+      429,
+      { 'Retry-After': String(retryAfter), 'X-RateLimit-Limit': String(PROXY_REQUESTS_PER_MINUTE) },
+    )
+  }
   let target: URL
   try {
     target = allowedTarget(new URL(request.url).searchParams.get('url') ?? '')

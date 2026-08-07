@@ -1,12 +1,19 @@
 import { expect, test } from '@playwright/test'
 
-test.beforeEach(async ({ page }) => {
+test.beforeEach(async ({ page }, testInfo) => {
   await page.addInitScript(() => window.localStorage.clear())
   const records = new Map<string, { site: unknown; revision: number }>()
   await page.route('**/api/sites**', async (route) => {
     const request = route.request()
     const url = new URL(request.url())
     if (url.pathname === '/api/sites' && request.method() === 'GET') {
+      if (testInfo.title.includes('anonymous')) {
+        return route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'Authenticated workspace access is required.' }),
+        })
+      }
       return route.fulfill({
         contentType: 'application/json',
         body: JSON.stringify({ records: Array.from(records.values()), ownerFingerprint: 'e2e-owner' }),
@@ -116,4 +123,23 @@ test('saves a site, compares it, and opens its report', async ({ page }) => {
   await expect(page.getByText('Single-family home', { exact: true })).toBeVisible()
   await expect(page.getByText('Permitted in base table', { exact: true })).toBeVisible()
   await expect(page.getByText('Lot 7 Block A', { exact: true })).toBeVisible()
+})
+
+test('anonymous visitors can save a portfolio on their device', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByRole('button', { name: /On-device portfolio/i })).toBeVisible()
+
+  await page.getByRole('textbox', { name: 'Search Texas location' }).fill('101 Main Street')
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  await page.getByRole('button', { name: /101 Main Street, Austin/i }).click()
+  await page.getByRole('tab', { name: /Site inputs/i }).click()
+  await page.getByLabel('Site name').fill('Anonymous screening tract')
+
+  const saveButton = page.getByRole('button', { name: /Save on this device/i })
+  await expect(saveButton).toBeEnabled()
+  await saveButton.click()
+  await expect(page.getByRole('status')).toContainText('Site saved locally')
+
+  await page.getByRole('button', { name: /Saved sites/i }).click()
+  await expect(page.locator('.site-name-cell').filter({ hasText: 'Anonymous screening tract' })).toBeVisible()
 })

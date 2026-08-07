@@ -215,7 +215,15 @@ function App() {
         updateSyncStatus('synced')
       } catch (error) {
         if (!current || controller.signal.aborted) return
-        updateSyncStatus(error instanceof SiteConflictError ? 'error' : 'local')
+        if (error instanceof SiteConflictError) {
+          updateSyncStatus('error')
+          return
+        }
+        const localSites = localRecoveryRef.current
+        sitesRef.current = localSites
+        setSites(localSites)
+        cacheEnabledRef.current = true
+        updateSyncStatus('local')
       }
     })()
     return () => {
@@ -532,12 +540,27 @@ function App() {
     return operation
   }
 
-  // The browser copy is a crash/offline recovery buffer; the authenticated
-  // D1 repository is authoritative once available.
+  // Anonymous visitors use browser storage as the portfolio. Once authenticated
+  // cloud storage is available, the browser copy becomes its recovery buffer.
   function persistSites(next: SavedSite[]): boolean {
     if (!ownerFingerprintRef.current) {
-      notify('Private portfolio storage is unavailable. Retry sync before changing saved sites.', 5500, 'error')
-      return false
+      const result = saveSites(next)
+      if (!result.ok) {
+        notify(
+          result.reason === 'quota'
+            ? 'This browser is out of storage. Export a backup before adding more sites.'
+            : 'This browser could not save the portfolio. Export a backup before leaving.',
+          6500,
+          'error',
+        )
+        return false
+      }
+      sitesRef.current = next
+      setSites(next)
+      localRecoveryRef.current = next
+      updateSyncStatus('local')
+      if (result.nearLimit) notify('This browser is nearly out of portfolio storage. Keep a JSON backup.', 6500, 'warning')
+      return true
     }
     const previous = sitesRef.current
     sitesRef.current = next
@@ -651,7 +674,7 @@ function App() {
 
   function deleteSite(id: string) {
     const site = sites.find((item) => item.id === id)
-    if (!site || !window.confirm(`Delete “${site.inputs.name || 'Untitled site'}” from your private portfolio?`)) return
+    if (!site || !window.confirm(`Delete “${site.inputs.name || 'Untitled site'}” from your saved portfolio?`)) return
     const removed = persistSites(sites.filter((item) => item.id !== id))
     if (currentId === id) setCurrentId(null)
     if (removed) notify('Site deleted')
@@ -664,8 +687,12 @@ function App() {
   }
 
   async function restoreBackup(restored: SavedSite[]): Promise<void> {
-    if (!ownerFingerprintRef.current) throw new Error('Private portfolio storage is unavailable. Retry sync before restoring a backup.')
     const merged = mergeSitesByUpdatedAt(restored, sitesRef.current)
+    if (!ownerFingerprintRef.current) {
+      if (!persistSites(merged)) throw new Error('This browser could not restore the portfolio backup.')
+      notify(`${restored.length} backup site${restored.length === 1 ? '' : 's'} restored on this device`)
+      return
+    }
     const previous = sitesRef.current
     sitesRef.current = merged
     setSites(merged)
@@ -730,7 +757,7 @@ function App() {
   const priceEconomics = computePriceEconomics({ estimatedPrice: inputs.estimatedPrice, netAcres: liveNetAcres, grossAcres: inputs.acres, facts: parcel?.facts })
   const screeningBusy = analysisLoading || parcelLoading || overlaysLoading || hazardsLoading || sourcesPending > 0
 
-  if (view === 'saved') return <AppFrame stateCode={activeStateCode} sitesCount={sites.length} syncStatus={syncStatus} onRetrySync={retryPortfolioSync} active={view} mobileMenu={mobileMenu} setMobileMenu={setMobileMenu} onNavigate={navigate} onStateChange={changeState}><ErrorBoundary variant="inline" title="the portfolio" resetKeys={[sites.length]}><Suspense fallback={<div className="lazy-loading">Loading…</div>}><SavedSites sites={sites} mutationsDisabled={syncStatus !== 'synced'} onOpen={openSite} onReport={showReport} onDelete={deleteSite} onSetStage={setSiteStage} onRestoreBackup={restoreBackup} onExplore={() => navigate('explorer')} onImportBatch={importBatch} onRescreenOutdated={rescreenOutdated} /></Suspense></ErrorBoundary>{toast && <Toast notice={toast} />}</AppFrame>
+  if (view === 'saved') return <AppFrame stateCode={activeStateCode} sitesCount={sites.length} syncStatus={syncStatus} onRetrySync={retryPortfolioSync} active={view} mobileMenu={mobileMenu} setMobileMenu={setMobileMenu} onNavigate={navigate} onStateChange={changeState}><ErrorBoundary variant="inline" title="the portfolio" resetKeys={[sites.length]}><Suspense fallback={<div className="lazy-loading">Loading…</div>}><SavedSites sites={sites} mutationsDisabled={syncStatus === 'checking' || syncStatus === 'error'} onOpen={openSite} onReport={showReport} onDelete={deleteSite} onSetStage={setSiteStage} onRestoreBackup={restoreBackup} onExplore={() => navigate('explorer')} onImportBatch={importBatch} onRescreenOutdated={rescreenOutdated} /></Suspense></ErrorBoundary>{toast && <Toast notice={toast} />}</AppFrame>
   if (view === 'report' && reportSite) return <AppFrame stateCode={activeStateCode} sitesCount={sites.length} syncStatus={syncStatus} onRetrySync={retryPortfolioSync} active={view} mobileMenu={mobileMenu} setMobileMenu={setMobileMenu} onNavigate={navigate} onStateChange={changeState}><ErrorBoundary variant="inline" title="the report" resetKeys={[reportSite.id]}><Suspense fallback={<div className="lazy-loading">Loading…</div>}><SiteReport site={reportSite} onBack={() => navigate(reportReturnView)} /></Suspense></ErrorBoundary></AppFrame>
 
   return (
@@ -761,7 +788,7 @@ function App() {
           </div>
           <div className="panel-actions">
             <button className="secondary-button" disabled={!hasSelection || screeningBusy} onClick={reportCurrent}><FileText size={17} /> Report</button>
-            <button className="primary-button" disabled={!hasSelection || screeningBusy || syncStatus !== 'synced'} onClick={saveCurrentSite}><Save size={17} /> {screeningBusy ? 'Finishing screen…' : syncStatus !== 'synced' ? 'Connecting portfolio…' : currentId ? 'Update saved site' : 'Save site'}</button>
+            <button className="primary-button" disabled={!hasSelection || screeningBusy || syncStatus === 'checking' || syncStatus === 'error'} onClick={saveCurrentSite}><Save size={17} /> {screeningBusy ? 'Finishing screen…' : syncStatus === 'checking' ? 'Connecting portfolio…' : currentId ? 'Update saved site' : syncStatus === 'local' ? 'Save on this device' : 'Save site'}</button>
           </div>
         </aside>
       </main>
@@ -791,7 +818,7 @@ function AppFrame({ children, stateCode, sitesCount, syncStatus, onRetrySync, ac
           <button aria-current={active === 'explorer' ? 'page' : undefined} className={active === 'explorer' ? 'active' : ''} onClick={() => onNavigate('explorer')}><Map size={17} /> Map explorer</button>
           <button aria-current={active === 'saved' || active === 'report' ? 'page' : undefined} className={active === 'saved' || active === 'report' ? 'active' : ''} onClick={() => onNavigate('saved')}><FileText size={17} /> Saved sites <span>{sitesCount}</span></button>
         </nav>
-        <button type="button" disabled={syncStatus === 'synced' || syncStatus === 'checking'} onClick={onRetrySync} title={syncStatus === 'synced' ? 'Private portfolio is synchronized' : syncStatus === 'checking' ? 'Portfolio sync is in progress' : 'Retry private portfolio sync'} className={`header-disclaimer sync-${syncStatus}`}><ShieldCheck size={15} /> {syncStatus === 'synced' ? 'Private cloud synced' : syncStatus === 'checking' ? 'Syncing securely…' : 'Portfolio unavailable · Retry'} · preliminary only</button>
+        <button type="button" disabled={syncStatus === 'synced' || syncStatus === 'checking' || syncStatus === 'local'} onClick={onRetrySync} title={syncStatus === 'synced' ? 'Private portfolio is synchronized' : syncStatus === 'checking' ? 'Portfolio sync is in progress' : syncStatus === 'local' ? 'Portfolio changes stay on this device' : 'Retry private portfolio sync'} className={`header-disclaimer sync-${syncStatus}`}><ShieldCheck size={15} /> {syncStatus === 'synced' ? 'Private cloud synced' : syncStatus === 'checking' ? 'Syncing securely…' : syncStatus === 'local' ? 'On-device portfolio' : 'Portfolio needs attention · Retry'} · preliminary only</button>
         <button className="mobile-menu-button" aria-expanded={mobileMenu} aria-controls="primary-navigation" onClick={() => setMobileMenu(!mobileMenu)} aria-label="Toggle navigation">{mobileMenu ? <X /> : <Menu />}</button>
       </header>
       {children}
@@ -811,7 +838,7 @@ function StartPanel({ stateName }: { stateName: string }) {
         <li><ShieldCheck size={17} /><div><strong>Wait for public sources</strong><span>Parcel, hazard, infrastructure, and local-rule checks run automatically.</span></div></li>
         <li><CheckCircle2 size={17} /><div><strong>Decide what advances</strong><span>Review blockers, screened net acres, economics, and next diligence.</span></div></li>
       </ol>
-      <small>Preliminary screening only. Public GIS is not a survey, title opinion, entitlement, or engineering decision.</small>
+      <small>Preliminary screening only. Public GIS is not a survey, title opinion, entitlement, or engineering decision. Site details stay on this device unless a signed-in private portfolio is available.</small>
     </div>
   )
 }
