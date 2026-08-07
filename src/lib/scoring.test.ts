@@ -52,15 +52,16 @@ describe('analyzeSite — basic scenarios', () => {
     expect(result.verdict).toBe('Not enough verified data')
   })
 
-  it('lifts strong point-level evidence into the strong band on the standardized curve', () => {
+  it('lifts strong point-level evidence into the strong band', () => {
     // GOOD_INPUTS is a genuinely strong parcel (by-right zoning, sourced water
     // + sewer, close road, flat, clean flood/wetland/contamination, hot
-    // market). Its raw weighted quality (~69) stands ~1σ above the mean, so on
-    // the standardized curve it lands in the strong band (~75+).
+    // market). On the absolute scale it sits well up the range but short of
+    // the ceiling, because point-level evidence alone cannot put every
+    // category at the top of its curve.
     const result = analyzeSite(COORDS, GOOD_INPUTS, fullOfficial)
     expect(result.finalScore).not.toBeNull()
-    expect(result.finalScore!).toBeGreaterThanOrEqual(72)
-    expect(result.finalScore!).toBeLessThanOrEqual(88)
+    expect(result.finalScore!).toBeGreaterThanOrEqual(66)
+    expect(result.finalScore!).toBeLessThanOrEqual(85)
     expect(result.verdict).toContain('Strong')
   })
 
@@ -71,18 +72,47 @@ describe('analyzeSite — basic scenarios', () => {
 })
 
 describe('analyzeSite — hard gates', () => {
-  it('triggers legal-access gate when roadFrontage is no', () => {
+  it('does not treat a legacy no-frontage answer as proof of no legal access', () => {
     const result = analyzeSite(COORDS, { ...GOOD_INPUTS, roadFrontage: 'no' }, fullOfficial)
+    expect(result.hardGates.find((g) => g.id === 'legal-access')?.triggered).toBe(false)
+  })
+
+  it('triggers legal-access gate only from explicit structured evidence', () => {
+    const result = analyzeSite(COORDS, { ...GOOD_INPUTS, legalAccess: 'none' }, fullOfficial)
     expect(result.gatedToManual).toBe(true)
     expect(result.hardGates.find((g) => g.id === 'legal-access')?.triggered).toBe(true)
     expect(result.verdict).toBe('Manual diligence required')
-    expect(result.verdictTone).toBe('manual')
   })
 
-  it('triggers utility-path gate when utilitiesNearby is no', () => {
+  it('accepts a recorded easement path even with a contradictory legacy frontage answer', () => {
+    const result = analyzeSite(COORDS, { ...GOOD_INPUTS, legalAccess: 'recorded-easement', roadFrontage: 'no' }, fullOfficial)
+    expect(result.hardGates.find((g) => g.id === 'legal-access')?.triggered).toBe(false)
+    expect(result.metrics.access.score).toBeGreaterThanOrEqual(60)
+  })
+
+  it('does not treat a legacy utilities-nearby answer as proof that well or septic is impossible', () => {
     const result = analyzeSite(COORDS, { ...GOOD_INPUTS, utilitiesNearby: 'no' }, fullOfficial)
-    expect(result.gatedToManual).toBe(true)
+    expect(result.hardGates.find((g) => g.id === 'utility-path')?.triggered).toBe(false)
+  })
+
+  it.each([
+    { waterPath: 'none' as const, wastewaterPath: 'unknown' as const },
+    { waterPath: 'unknown' as const, wastewaterPath: 'none' as const },
+  ])('triggers the utility gate from an explicit missing path: %o', (evidence) => {
+    const result = analyzeSite(COORDS, { ...GOOD_INPUTS, ...evidence }, fullOfficial)
     expect(result.hardGates.find((g) => g.id === 'utility-path')?.triggered).toBe(true)
+  })
+
+  it('keeps a well and septic path viable despite a contradictory legacy answer', () => {
+    const result = analyzeSite(COORDS, { ...GOOD_INPUTS, waterPath: 'private-well', wastewaterPath: 'septic', utilitiesNearby: 'no' }, fullOfficial)
+    expect(result.hardGates.find((g) => g.id === 'utility-path')?.triggered).toBe(false)
+    expect(result.metrics.utilities.score).toBeGreaterThanOrEqual(56)
+  })
+
+  it('lowers the utility metric for unavailable electric service without firing the water/wastewater gate', () => {
+    const result = analyzeSite(COORDS, { ...GOOD_INPUTS, electricService: 'unavailable' }, fullOfficial)
+    expect(result.hardGates.find((g) => g.id === 'utility-path')?.triggered).toBe(false)
+    expect(result.metrics.utilities.score).toBeLessThanOrEqual(28)
   })
 
   it('triggers floodway-in-core gate from point floodway', () => {
@@ -450,10 +480,10 @@ describe('analyzeSite — official parcel facts', () => {
     expect(result.metrics.access.detail).toContain('not proof of deeded access')
   })
 
-  it('does not let mapped frontage override a user-reported lack of frontage', () => {
+  it('keeps a legacy lack-of-frontage answer as a score constraint without inventing a legal-access gate', () => {
     const result = analyzeSite(COORDS, { ...EMPTY_SITE_INPUTS, roadFrontage: 'no' }, fullOfficial, true, null, null, parcel)
-    expect(result.metrics.access.score).toBe(22)
-    expect(result.gatedToManual).toBe(true)
+    expect(result.metrics.access.score).toBe(28)
+    expect(result.gatedToManual).toBe(false)
   })
 })
 
@@ -518,7 +548,7 @@ describe('analyzeSite — verdict bands', () => {
   })
 
   it('returns "Manual diligence required" for any gate', () => {
-    const result = analyzeSite(COORDS, { ...GOOD_INPUTS, roadFrontage: 'no' }, fullOfficial)
+    const result = analyzeSite(COORDS, { ...GOOD_INPUTS, legalAccess: 'none' }, fullOfficial)
     expect(result.verdictTone).toBe('manual')
   })
 })

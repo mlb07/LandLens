@@ -37,3 +37,8 @@ for (const result of results) {
 }
 
 console.log(`\nAudited ${results.length} unenriched adapters.`)
+const failed = results.filter((result) => result.error)
+if (failed.length) {
+  console.error(`${failed.length} live parcel schema audit${failed.length === 1 ? '' : 's'} failed.`)
+  process.exitCode = 1
+}

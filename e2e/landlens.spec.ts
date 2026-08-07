@@ -1,7 +1,46 @@
 import { expect, test } from '@playwright/test'
 
-test.beforeEach(async ({ page }) => {
+test.beforeEach(async ({ page }, testInfo) => {
   await page.addInitScript(() => window.localStorage.clear())
+  const records = new Map<string, { site: unknown; revision: number }>()
+  await page.route('**/api/sites**', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (url.pathname === '/api/sites' && request.method() === 'GET') {
+      if (testInfo.title.includes('anonymous')) {
+        return route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'Authenticated workspace access is required.' }),
+        })
+      }
+      return route.fulfill({
+        contentType: 'application/json',
+        body: JSON.stringify({ records: Array.from(records.values()), ownerFingerprint: 'e2e-owner' }),
+      })
+    }
+    const siteId = url.pathname.match(/^\/api\/sites\/([^/]+)$/)?.[1]
+    if (!siteId) return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'Not found.' }) })
+    const current = records.get(siteId)
+    if (request.method() === 'PUT') {
+      const body = request.postDataJSON() as { site: unknown; expectedRevision: number }
+      if ((current?.revision ?? 0) !== body.expectedRevision) {
+        return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ currentRevision: current?.revision ?? 0 }) })
+      }
+      const revision = body.expectedRevision + 1
+      records.set(siteId, { site: body.site, revision })
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ site: body.site, revision }) })
+    }
+    if (request.method() === 'DELETE') {
+      const expectedRevision = Number(url.searchParams.get('expectedRevision'))
+      if (!current || current.revision !== expectedRevision) {
+        return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ currentRevision: current?.revision ?? 0 }) })
+      }
+      records.delete(siteId)
+      return route.fulfill({ status: 204, body: '' })
+    }
+    return route.fulfill({ status: 405, contentType: 'application/json', body: JSON.stringify({ error: 'Method not allowed.' }) })
+  })
   await page.route(/https:\/\/(?!127\.0\.0\.1)/, async (route) => {
     const url = route.request().url()
     const parsed = new URL(url)
@@ -36,6 +75,9 @@ test.beforeEach(async ({ page }) => {
     if (parsed.hostname === 'maps.austintexas.gov' && parsed.pathname.endsWith('/Shared/Zoning_2/MapServer/identify')) {
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ results: [{ layerId: 22, layerName: 'Residential Design Standards', attributes: { ZONING_OVERLAY_SUB_NAME: 'Subchapter F' } }] }) })
     }
+    if (parsed.hostname === 'nominatim.openstreetmap.org') {
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify([{ display_name: '101 Main Street, Austin, Texas, United States', lat: '30.2672', lon: '-97.7431' }]) })
+    }
     // Map tiles are visual-only for this workflow; every data provider gets a
     // safe empty response so the test exercises the UI, not live API uptime.
     if (/tile\.openstreetmap\.org/.test(url)) return route.abort()
@@ -46,9 +88,14 @@ test.beforeEach(async ({ page }) => {
 test('saves a site, compares it, and opens its report', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByRole('button', { name: /Map explorer/i })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Choose a real parcel' })).toBeVisible()
 
-  await page.getByRole('button', { name: /Site inputs/i }).click()
-  await expect(page.getByText('50/50 states', { exact: true })).toBeVisible()
+  await page.getByRole('textbox', { name: 'Search Texas location' }).fill('101 Main Street')
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  await page.getByRole('button', { name: /101 Main Street, Austin/i }).click()
+  await page.getByRole('tab', { name: /Site inputs/i }).click()
+  await page.locator('summary').filter({ hasText: 'Public-source site context' }).click()
+  await expect(page.getByText('34 statewide · 16 county-only', { exact: true })).toBeVisible()
   await expect(page.getByText('Official parcel facts', { exact: true })).toBeVisible()
   await expect(page.getByText('$1,500,000', { exact: true })).toBeVisible()
   await expect(page.getByText('Local development profile', { exact: true })).toBeVisible()
@@ -58,13 +105,16 @@ test('saves a site, compares it, and opens its report', async ({ page }) => {
   await expect(page.getByText('Table cell: P', { exact: true })).toBeVisible()
   await page.getByLabel('Site name').fill('E2E screening tract')
   await page.getByLabel('Acres').fill('12.5')
-  await page.getByRole('button', { name: /^Yes$/ }).first().click()
+  await page.getByLabel('Legal access').selectOption('public-frontage')
+  await page.getByLabel('Water path', { exact: true }).selectOption('public-water')
+  await page.getByLabel('Wastewater path', { exact: true }).selectOption('public-sewer')
+  await page.getByLabel('Electric service', { exact: true }).selectOption('nearby')
   await page.getByRole('button', { name: /Save site/i }).click()
-  await expect(page.getByRole('status')).toContainText('Site saved to this browser')
+  await expect(page.getByRole('status')).toContainText(/Site saved/)
 
-  await page.getByRole('button', { name: /Compare sites/i }).click()
+  await page.getByRole('button', { name: /Saved sites/i }).click()
   await expect(page.getByRole('heading', { name: 'Compare saved sites' })).toBeVisible()
-  await expect(page.getByRole('button', { name: /E2E screening tract/i })).toBeVisible()
+  await expect(page.locator('.site-name-cell').filter({ hasText: 'E2E screening tract' })).toBeVisible()
   await page.getByTitle('View report').click()
   await expect(page.getByRole('heading', { name: 'Score breakdown' })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Official parcel facts' })).toBeVisible()
@@ -73,4 +123,23 @@ test('saves a site, compares it, and opens its report', async ({ page }) => {
   await expect(page.getByText('Single-family home', { exact: true })).toBeVisible()
   await expect(page.getByText('Permitted in base table', { exact: true })).toBeVisible()
   await expect(page.getByText('Lot 7 Block A', { exact: true })).toBeVisible()
+})
+
+test('anonymous visitors can save a portfolio on their device', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByRole('button', { name: /On-device portfolio/i })).toBeVisible()
+
+  await page.getByRole('textbox', { name: 'Search Texas location' }).fill('101 Main Street')
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  await page.getByRole('button', { name: /101 Main Street, Austin/i }).click()
+  await page.getByRole('tab', { name: /Site inputs/i }).click()
+  await page.getByLabel('Site name').fill('Anonymous screening tract')
+
+  const saveButton = page.getByRole('button', { name: /Save on this device/i })
+  await expect(saveButton).toBeEnabled()
+  await saveButton.click()
+  await expect(page.getByRole('status')).toContainText('Site saved locally')
+
+  await page.getByRole('button', { name: /Saved sites/i }).click()
+  await expect(page.locator('.site-name-cell').filter({ hasText: 'Anonymous screening tract' })).toBeVisible()
 })

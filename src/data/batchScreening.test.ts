@@ -25,5 +25,23 @@ describe('parseBatchCsv', () => {
     const records = Array.from({ length: 3 }, (_, index) => `Site ${index},35,-80`).join('\n')
     expect(() => parseBatchCsv(`name,latitude,longitude\n${records}`, 2)).toThrow('limited to 2 sites')
   })
-})
 
+  it('parses structured access and utility evidence', () => {
+    const [row] = parseBatchCsv('name,latitude,longitude,legal_access,water_path,wastewater_path,electric_service\nSite A,35,-80,recorded-easement,private-well,septic,nearby')
+    expect(row).toEqual(expect.objectContaining({
+      legalAccess: 'recorded-easement',
+      waterPath: 'private-well',
+      wastewaterPath: 'septic',
+      electricService: 'nearby',
+    }))
+  })
+
+  it.each([
+    ['legal_access', 'driveway'],
+    ['water_path', 'maybe'],
+    ['wastewater_path', 'lagoon'],
+    ['electric_service', 'yes'],
+  ])('rejects an invalid %s value', (header, value) => {
+    expect(() => parseBatchCsv(`name,latitude,longitude,${header}\nSite A,35,-80,${value}`)).toThrow(`${header} is invalid`)
+  })
+})
