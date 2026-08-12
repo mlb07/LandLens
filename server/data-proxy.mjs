@@ -21,6 +21,7 @@ const allowedHosts = [
   /(^|\.)gis\.ne\.gov$/i, /(^|\.)mapd\.kcmo\.org$/i, /(^|\.)maps\.brla\.gov$/i,
   /(^|\.)maps\.bcad\.org$/i, /(^|\.)gis\.odf\.oregon\.gov$/i,
   /(^|\.)epqs\.nationalmap\.gov$/i, /(^|\.)sdmdataaccess\.nrcs\.usda\.gov$/i,
+  /(^|\.)gisweb\.fortbendcountytx\.gov$/i,
 ]
 
 function setCors(req, res) {

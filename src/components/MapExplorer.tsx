@@ -4,7 +4,7 @@ import L from 'leaflet'
 import { GeoJSON, MapContainer, Marker, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet'
 import { externalRequest } from '../data/externalRequest'
 import { findStateForPoint, getStateDefinition, getStateFeature, isPointInState } from '../data/states'
-import type { Coordinates, ParcelSelection } from '../types/site'
+import type { Coordinates, ParcelSelection, ParcelSnapshot } from '../types/site'
 import type { ParcelOverlayData } from '../data/parcelOverlayProvider'
 
 const markerIcon = L.divIcon({
@@ -112,11 +112,12 @@ function ParcelViewport({ parcel }: { parcel?: ParcelSelection }) {
   return null
 }
 
-export function MapExplorer({ stateCode, coordinates, selected, parcel, parcelLoading, overlays, onSelect, onLocationLabel }: {
+export function MapExplorer({ stateCode, coordinates, selected, parcel, assembledParcels = [], parcelLoading, overlays, onSelect, onLocationLabel }: {
   stateCode: string
   coordinates: Coordinates
   selected: boolean
   parcel?: ParcelSelection
+  assembledParcels?: ParcelSnapshot[]
   parcelLoading: boolean
   overlays?: ParcelOverlayData | null
   onSelect: SelectLocation
@@ -135,6 +136,14 @@ export function MapExplorer({ stateCode, coordinates, selected, parcel, parcelLo
   const parcelFeature = parcel?.status === 'found' && parcel.boundary
     ? { type: 'Feature' as const, properties: {}, geometry: parcel.boundary }
     : null
+  const assemblyFeatures: GeoJSON.FeatureCollection = {
+    type: 'FeatureCollection',
+    features: assembledParcels.flatMap((item, order) => item.boundary ? [{
+      type: 'Feature' as const,
+      properties: { parcelId: item.id, order },
+      geometry: item.boundary,
+    } as GeoJSON.Feature] : []),
+  }
 
   // Memoize overlay GeoJSON data so react-leaflet doesn't re-render layers
   // on every state tick. The data only changes when the overlay fetch
@@ -148,7 +157,7 @@ export function MapExplorer({ stateCode, coordinates, selected, parcel, parcelLo
     return geometry ? { type: 'Feature' as const, properties: {}, geometry } : null
   }, [overlays?.buildableEnvelope.value?.geometry])
   const screeningLayers: Array<{ id: ScreeningLayer; label: string; present: boolean }> = [
-    { id: 'parcel', label: 'Parcel', present: Boolean(parcelFeature) },
+    { id: 'parcel', label: assembledParcels.length ? `Parcels (${assembledParcels.length})` : 'Parcel', present: Boolean(parcelFeature || assemblyFeatures.features.length) },
     { id: 'buildable', label: 'Screened net area', present: Boolean(buildableGeo) },
     { id: 'floodway', label: 'Floodway', present: Boolean(floodwayGeo) },
     { id: 'sfha', label: 'Flood hazard', present: Boolean(sfhaGeo) },
@@ -256,6 +265,7 @@ export function MapExplorer({ stateCode, coordinates, selected, parcel, parcelLo
           <TileLayer attribution='Map data &copy; OpenStreetMap contributors, SRTM | Map style &copy; OpenTopoMap · State boundaries: U.S. Census Bureau' url="https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png" />
         )}
         <GeoJSON key={stateCode} data={getStateFeature(stateCode)} style={{ color: '#176b4b', weight: 1.5, opacity: 0.7, fillColor: '#7caf95', fillOpacity: 0.05, dashArray: '5 5' }} interactive={false} />
+        {assemblyFeatures.features.length > 0 && visibleLayers.parcel && <GeoJSON key={`assembly-${assembledParcels.map((item) => item.id).join('-')}`} data={assemblyFeatures} style={{ color: '#087f5b', weight: 3, opacity: 0.95, fillColor: '#20c997', fillOpacity: 0.18 }} interactive={false} />}
         {parcelFeature && visibleLayers.parcel && <GeoJSON key={parcel?.id || `${coordinates.lat}-${coordinates.lng}`} data={parcelFeature} style={{ color: '#d86b16', weight: 4, opacity: 1, fillColor: '#f59f45', fillOpacity: 0.22 }} interactive={false} />}
         {buildableGeo && visibleLayers.buildable && <GeoJSON key="buildable-envelope" data={buildableGeo} style={{ color: '#008b9a', weight: 1.2, opacity: 0.8, fillColor: '#49d6e7', fillOpacity: 0.34 }} interactive={false} />}
         {/* Constraint polygon overlays — FEMA floodway (red), SFHA (blue), NWI wetlands (green), USFWS critical habitat (purple) */}

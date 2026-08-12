@@ -1,5 +1,6 @@
 import { analyzeSite } from '../lib/scoring'
 import { isSavedSiteEnvelope } from './siteValidation'
+import { analysisForParcelAssembly, parcelsOfSite } from './siteParcels'
 import { EMPTY_SITE_INPUTS, type SavedSite } from '../types/site'
 
 const STORAGE_KEY = 'landlens.saved-sites.v2'
@@ -17,18 +18,25 @@ function isLegacyAnalysis(analysis: SavedSite['analysis']): boolean {
 }
 
 export function migrateSite(site: SavedSite): SavedSite {
-  const normalized = {
+  const base = {
     ...site,
     stateCode: site.stateCode || 'TX',
     inputs: { ...EMPTY_SITE_INPUTS, ...site.inputs },
   }
+  const parcels = parcelsOfSite(base)
+  const normalized = {
+    ...base,
+    parcels,
+    parcel: parcels[0] ?? base.parcel,
+  }
   if (!isLegacyAnalysis(normalized.analysis)) {
+    const currentAnalysis = {
+      ...normalized.analysis,
+      rawScore: normalized.analysis.rawScore ?? normalized.analysis.finalScore ?? null,
+    }
     return {
       ...normalized,
-      analysis: {
-        ...normalized.analysis,
-        rawScore: normalized.analysis.rawScore ?? normalized.analysis.finalScore ?? null,
-      },
+      analysis: analysisForParcelAssembly(currentAnalysis, parcels.length),
     }
   }
   // We do not retain old official observations on saved sites, so the
@@ -36,7 +44,7 @@ export function migrateSite(site: SavedSite): SavedSite {
   // triggers a fresh official-source fetch that repopulates the analysis.
   return {
     ...normalized,
-    analysis: analyzeSite(normalized.coordinates, normalized.inputs, undefined, false, null, null),
+    analysis: analysisForParcelAssembly(analyzeSite(normalized.coordinates, normalized.inputs, undefined, false, null, null), parcels.length),
   }
 }
 

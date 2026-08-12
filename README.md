@@ -23,10 +23,12 @@ The product is designed around three principles:
 ## What it does
 
 - Screens all 50 states with state-scoped search, parcel selection, and official map layers.
-- Connects 58 verified public parcel adapters: 34 statewide/statewide-mosaic sources plus explicit county or city coverage in the remaining states.
+- Connects 59 verified public parcel adapters: 34 statewide/statewide-mosaic sources plus explicit county or city coverage in the remaining states, including the official Fort Bend County service.
 - Evaluates floodplain, wetlands, slope, soils, drainage, easements/ROW, contamination, critical habitat, setbacks, access, utilities, zoning, regional hazards, and market context when sources are available.
 - Builds a parcel-wide screening envelope without double-counting overlapping spatial constraints.
 - Calculates cost per net-developable acre and compares it with public assessor land value when available.
+- Builds ordered multi-parcel site assemblies and preserves every parcel boundary through saves, reports, comparison, backup, CSV, and GeoJSON export.
+- Suppresses single-parcel scores and constraint envelopes for multi-parcel sites until true assembly-wide enrichment has run.
 - Supports saved-site stages, side-by-side comparison, batch CSV screening, reports, JSON backup/restore, and CSV/GeoJSON export.
 - Uses jurisdiction packs for source-faithful Austin, Houston, Dallas, and Charlotte entitlement screening.
 - Keeps anonymous portfolios on the visitor's device; authenticated Sites users receive private, user-scoped cloud sync.
@@ -50,7 +52,8 @@ The production worker proxies requests only to registered providers, rejects red
 ## Technology
 
 - React 19, TypeScript, Vite, Leaflet, and React Leaflet
-- Cloudflare Workers, D1, Drizzle ORM, and Sites hosting
+- Cloudflare Workers, D1, Drizzle ORM, and Sites hosting for the current product
+- FastAPI, PostgreSQL/PostGIS, SQLAlchemy, and config-driven Python ingestion for the reusable V2 data foundation
 - Vitest, Testing Library, Playwright, and GitHub Actions
 - Public ArcGIS REST, FEMA, USGS, Census, USFWS, USDA, EPA, and regional/local GIS services
 
@@ -66,12 +69,16 @@ cp .env.example .env
 npm run dev
 ```
 
-The Census API key in `.env` is optional. Without it, population trend is shown as unavailable rather than estimated.
+The Census API key in `.env` is optional. Without it, population trend is shown as unavailable rather than estimated. `VITE_V2_API_URL` is also optional: when configured, the browser prefers ingested canonical parcels and falls back to the existing public-adapter network on a miss or outage.
+
+### Run the V2 data foundation
+
+The national V2 schema and API live in [`v2/`](v2/README.md). They use one canonical parcel model for every state; county and state differences belong in ingestion adapters rather than separate schemas. Fort Bend County is the first complete adapter and ingestion slice, not a Texas-only architectural fork.
 
 ### Validation
 
 ```bash
-npm test                    # 282 unit/provider/component/worker tests
+npm test                    # 291 unit/provider/component/worker tests
 npm run lint               # ESLint
 npm run build              # TypeScript + production build
 npm run test:e2e           # Browser save → compare → report flow

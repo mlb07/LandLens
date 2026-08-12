@@ -94,6 +94,26 @@
 .parcel-summary.found { color: var(--amber); font-weight: 750; }
 .coordinates { min-width: 90px; color: var(--accent); font-size: 11px; font-family: var(--font-mono); }
 .map-site-strip > button { display: flex; align-items: center; gap: 2px; border: 0; background: transparent; color: var(--accent); font-size: 11px; font-weight: 750; }
+.site-assembly { position: relative; z-index: 3; padding: 11px 18px; border-top: 1px solid var(--line); background: var(--bg1); color: var(--text-2); }
+.site-assembly-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.site-assembly-heading > div:first-child { display: flex; align-items: center; gap: 7px; }
+.site-assembly-heading span { color: var(--text-3); font-size: 8px; font-weight: 800; text-transform: uppercase; letter-spacing: .65px; }
+.site-assembly-heading strong { color: var(--accent); font-size: 10px; }
+.site-assembly-actions { display: flex; align-items: center; gap: 8px; }
+.site-assembly-actions button { min-height: 30px; padding: 5px 9px; font-size: 8px; }
+.site-assembly-totals { margin-top: 9px; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.site-assembly-totals > div { padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.site-assembly-totals span, .site-assembly-totals strong { display: block; }
+.site-assembly-totals span { margin-bottom: 2px; color: var(--text-3); font-size: 7px; text-transform: uppercase; }
+.site-assembly-totals strong { color: var(--text); font-size: 9px; }
+.site-assembly-list { margin: 8px 0 0; padding: 0; display: flex; gap: 5px; overflow-x: auto; list-style: none; }
+.site-assembly-list li { min-width: 150px; padding: 6px 7px; display: grid; grid-template-columns: 1fr auto; border: 1px solid var(--line); border-radius: 7px; background: var(--surface2); }
+.site-assembly-list li span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text); font-size: 8px; font-weight: 800; text-transform: none; letter-spacing: 0; }
+.site-assembly-list li em { grid-column: 1; color: var(--text-3); font-size: 7px; font-style: normal; }
+.site-assembly-list li button { grid-column: 2; grid-row: 1 / span 2; padding: 3px; border: 0; background: transparent; color: var(--text-3); }
+.site-assembly > p { margin: 7px 0 0; color: var(--text-3); font-size: 7.5px; line-height: 1.4; }
+.parcel-count-cell { display: inline-flex; flex-direction: column; align-items: center; color: var(--text); font-weight: 800; }
+.parcel-count-cell em { color: var(--text-3); font-size: 7px; font-style: normal; font-weight: 600; }
 .map-start-strip small { display: block; margin-top: 4px; color: var(--text-3); font-size: 9px; }
 
 /* ---------- Site panel shell ---------- */
@@ -639,6 +659,8 @@
   .panel-scroll { flex: none; overflow: visible; touch-action: auto; }
   .panel-actions { position: sticky; bottom: 0; z-index: 10; }
   .map-site-strip > button { min-height: 44px; }
+  .site-assembly-heading { align-items: flex-start; }
+  .site-assembly-totals { grid-template-columns: 1fr; }
   .page-shell { width: min(100% - 28px, 1380px); padding-top: 22px; }
   .page-title-row { align-items: flex-start; flex-direction: column; }
   .saved-page-actions { width: 100%; flex-wrap: wrap; }

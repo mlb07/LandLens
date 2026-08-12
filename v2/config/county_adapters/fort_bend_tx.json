@@ -1,0 +1,62 @@
+{
+  "adapter_key": "us.tx.fort_bend.fbcad",
+  "adapter_version": "1.0.0",
+  "county_name": "Fort Bend",
+  "state_code": "TX",
+  "county_fips": "48157",
+  "publisher": "Fort Bend Central Appraisal District",
+  "dataset_key": "fbcad_parcels",
+  "dataset_title": "Fort Bend Central Appraisal District Parcels",
+  "source_url": "https://www.fbcad.org/gis-data/",
+  "license": null,
+  "coverage_description": "Fort Bend County, Texas appraisal parcels",
+  "update_cadence": "annual with preliminary and certified releases",
+  "limitations": [
+    "Appraisal parcel geometry is for screening and is not a survey.",
+    "Owner and appraisal attributes may have separate publication and privacy constraints.",
+    "Source identifiers can change after parcel splits, merges, or appraisal-system updates."
+  ],
+  "identifier_namespace": "fbcad.property_id",
+  "identifier_fields": [
+    "PropertyNumber",
+    "CADReferenceNumber",
+    "UID",
+    "prop_id",
+    "PROP_ID",
+    "property_id",
+    "PROPERTY_ID",
+    "account",
+    "ACCOUNT",
+    "quickrefid",
+    "QUICKREFID",
+    "geoid",
+    "GEOID"
+  ],
+  "attribute_join_fields": [
+    "PropertyNumber",
+    "CADReferenceNumber",
+    "UID",
+    "prop_id",
+    "PROP_ID",
+    "property_id",
+    "PROPERTY_ID",
+    "account",
+    "ACCOUNT",
+    "quickrefid",
+    "QUICKREFID"
+  ],
+  "field_aliases": {
+    "appraisal_acres": ["LandSizeAC", "land_acres", "LAND_ACRES", "legal_acreage", "LEGAL_ACREAGE", "acres", "ACRES"],
+    "situs_address": ["Situs", "situs", "SITUS", "situs_addr", "SITUS_ADDR", "site_addr", "SITE_ADDR"],
+    "legal_description": ["Legal", "legal_desc", "LEGAL_DESC", "legal", "LEGAL"],
+    "land_use_code": ["LandStateCode", "land_state", "LAND_STATE", "land_use", "LAND_USE", "state_cd", "STATE_CD"],
+    "market_value": ["TotalValue", "market_value", "MARKET_VALUE", "market_val", "MARKET_VAL"],
+    "appraised_value": ["appraised_value", "APPRAISED_VALUE", "appraised_val", "APPRAISED_VAL"],
+    "assessed_value": ["assessed_value", "ASSESSED_VALUE", "assessed_val", "ASSESSED_VAL"]
+  },
+  "source_crs_fallback": "EPSG:2278",
+  "area_crs": "EPSG:2278",
+  "output_crs": "EPSG:4326",
+  "acre_square_units": 43560.0,
+  "minimum_geometry_area_acres": 0.0001
+}

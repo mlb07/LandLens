@@ -5,6 +5,7 @@ import { parseBatchCsv, type BatchScreeningResult, type BatchScreeningRow } from
 import { parseSitesBackup, sitesToBackup, sitesToCsv, sitesToGeoJson } from '../data/siteExports'
 import { SCORING_VERSION } from '../lib/scoring'
 import { computePriceEconomics, formatUsd, type PriceEconomics } from '../lib/valuation'
+import { parcelsOfSite, summarizeParcels } from '../lib/siteParcels'
 
 const COMPARISON_COLUMNS: Array<{ category: ScoreCategory; short: string }> = [
   { category: 'zoning', short: 'Zoning' },
@@ -37,11 +38,12 @@ function isOutdated(site: SavedSite): boolean {
 }
 
 function priceEconomicsOf(site: SavedSite): PriceEconomics | null {
+  const parcels = parcelsOfSite(site)
   return computePriceEconomics({
     estimatedPrice: site.inputs.estimatedPrice,
     netAcres: site.buildableEnvelope?.adjustedNetAcres,
     grossAcres: site.inputs.acres,
-    facts: site.parcel?.facts,
+    facts: parcels[0]?.facts,
   })
 }
 
@@ -189,12 +191,13 @@ export function SavedSites({ sites, mutationsDisabled, onOpen, onReport, onDelet
           </div>
           <div className="compare-table-wrap">
             <table className="compare-table">
-              <thead><tr><th>Site</th><th>Stage</th>{COMPARISON_COLUMNS.map((col) => <th key={col.category}>{col.short}</th>)}<th>$/acre</th><th>Score</th><th>Verdict</th><th><span className="sr-only">Actions</span></th></tr></thead>
+              <thead><tr><th>Site</th><th>Stage</th><th>Parcels</th>{COMPARISON_COLUMNS.map((col) => <th key={col.category}>{col.short}</th>)}<th>$/acre</th><th>Score</th><th>Verdict</th><th><span className="sr-only">Actions</span></th></tr></thead>
               <tbody>
                 {visibleSites.map((site) => (
                   <tr key={site.id}>
-                    <td><button className="site-name-cell" onClick={() => onOpen(site)}><strong>{site.inputs.name || 'Untitled site'}</strong><span><MapPin size={12} />{site.inputs.location || `${site.coordinates.lat.toFixed(3)}, ${site.coordinates.lng.toFixed(3)}`}</span>{site.parcel?.facts && <em>{Object.keys(site.parcel.facts).filter((key) => key !== 'recordUrl').length} parcel facts</em>}</button></td>
+                    <td><button className="site-name-cell" onClick={() => onOpen(site)}><strong>{site.inputs.name || 'Untitled site'}</strong><span><MapPin size={12} />{site.inputs.location || `${site.coordinates.lat.toFixed(3)}, ${site.coordinates.lng.toFixed(3)}`}</span>{parcelsOfSite(site)[0]?.facts && <em>{Object.keys(parcelsOfSite(site)[0].facts!).filter((key) => key !== 'recordUrl').length} parcel facts</em>}</button></td>
                     <td><select disabled={mutationsDisabled} className={`stage-select stage-${site.stage ?? 'new'}`} aria-label={`Stage for ${site.inputs.name || 'site'}`} value={site.stage ?? 'new'} onChange={(event) => onSetStage(site.id, event.target.value as SiteStage)}>{STAGES.map((stage) => <option key={stage.value} value={stage.value}>{stage.label}</option>)}</select></td>
+                    <td><span className="parcel-count-cell">{parcelsOfSite(site).length || '—'}<em>{parcelsOfSite(site).length > 1 ? 'assembly' : 'parcel'}</em></span></td>
                     {COMPARISON_COLUMNS.map((col) => {
                       const metric = metricOf(site, col.category)
                       return <td key={col.category}><MetricCell score={metric?.score ?? null} label={metric?.displayValue} /></td>
@@ -212,7 +215,7 @@ export function SavedSites({ sites, mutationsDisabled, onOpen, onReport, onDelet
             {visibleSites.map((site) => (
               <article className="saved-site-card" key={site.id}>
                 <div><span className={`table-score ${site.analysis.verdictTone}`}>{site.analysis.gatedToManual ? '!' : site.analysis.finalScore ?? '—'}</span><div><h3>{site.inputs.name || 'Untitled site'}{site.analysis.gatedToManual && <em className="manual-badge">not ranked</em>}{isOutdated(site) && <em className="stale-badge">old scale</em>}</h3><p>{site.inputs.location || `${site.coordinates.lat.toFixed(3)}, ${site.coordinates.lng.toFixed(3)}`}</p></div></div>
-                <dl><div><dt>Stage</dt><dd><select disabled={mutationsDisabled} className={`stage-select stage-${site.stage ?? 'new'}`} aria-label={`Stage for ${site.inputs.name || 'site'}`} value={site.stage ?? 'new'} onChange={(event) => onSetStage(site.id, event.target.value as SiteStage)}>{STAGES.map((stage) => <option key={stage.value} value={stage.value}>{stage.label}</option>)}</select></dd></div><div><dt>Acres</dt><dd>{site.inputs.acres || '—'}</dd></div><div><dt>$ / acre</dt><dd>{(() => { const econ = priceEconomicsOf(site); return econ ? `${formatUsd(econ.pricePerAcre)}/${econ.acreBasis === 'net' ? 'net' : 'ac'}` : '—' })()}</dd></div><div><dt>Verdict</dt><dd>{site.analysis.verdict}</dd></div></dl>
+                <dl><div><dt>Stage</dt><dd><select disabled={mutationsDisabled} className={`stage-select stage-${site.stage ?? 'new'}`} aria-label={`Stage for ${site.inputs.name || 'site'}`} value={site.stage ?? 'new'} onChange={(event) => onSetStage(site.id, event.target.value as SiteStage)}>{STAGES.map((stage) => <option key={stage.value} value={stage.value}>{stage.label}</option>)}</select></dd></div><div><dt>Parcels</dt><dd>{parcelsOfSite(site).length || '—'}{parcelsOfSite(site).length > 1 ? ' assembled' : ''}</dd></div><div><dt>Acres</dt><dd>{site.inputs.acres || '—'}{parcelsOfSite(site).length > 1 ? ' summed' : ''}</dd></div><div><dt>Appraisal acres</dt><dd>{(() => { const summary = summarizeParcels(parcelsOfSite(site)); return summary.appraisalParcelCount ? `${summary.appraisalAcres.toLocaleString(undefined, { maximumFractionDigits: 2 })} (${summary.appraisalParcelCount}/${summary.count})` : '—' })()}</dd></div><div><dt>$ / acre</dt><dd>{(() => { const econ = priceEconomicsOf(site); return econ ? `${formatUsd(econ.pricePerAcre)}/${econ.acreBasis === 'net' ? 'net' : 'ac'}` : '—' })()}</dd></div><div><dt>Verdict</dt><dd>{site.analysis.verdict}</dd></div></dl>
                 <details className="mobile-metrics"><summary>8 screening criteria</summary><div>{COMPARISON_COLUMNS.map((col) => { const metric = metricOf(site, col.category); return <div key={col.category}><span>{col.short}</span><MetricCell score={metric?.score ?? null} label={metric?.displayValue} /></div> })}</div></details>
                 <div className="card-actions"><button onClick={() => onOpen(site)}>Open</button><button onClick={() => onReport(site)}>Report</button><button disabled={mutationsDisabled} className="danger" onClick={() => onDelete(site.id)}>Delete</button></div>
               </article>
