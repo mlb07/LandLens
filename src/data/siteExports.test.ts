@@ -78,6 +78,22 @@ describe('site exports', () => {
     expect(props?.priceAcreBasis).toBe('net')
   })
 
+  it('exports ordered multi-parcel assembly metadata and boundaries', () => {
+    const assembled = site()
+    assembled.inputs.name = 'Assembly test'
+    assembled.parcels = [
+      { id: 'parcel-1', acres: 12.5, acreageKind: 'assessor', boundary },
+      { id: 'parcel-2', acres: 7, acreageKind: 'mapped', boundary },
+    ]
+    const csv = sitesToCsv([assembled])
+    const [headers, row] = csv.split('\n').map((line) => line.split(','))
+    expect(row[headers.indexOf('parcel_count')]).toBe('2')
+    expect(row[headers.indexOf('parcel_ids')]).toBe('parcel-1|parcel-2')
+    const geojson = sitesToGeoJson([assembled])
+    expect(geojson.features.filter((feature) => feature.properties?.featureType === 'parcel-boundary')).toHaveLength(2)
+    expect(geojson.features[0].properties?.parcelIds).toEqual(['parcel-1', 'parcel-2'])
+  })
+
   it('round-trips a complete versioned portfolio backup', () => {
     const saved = site()
     saved.stage = 'diligence'

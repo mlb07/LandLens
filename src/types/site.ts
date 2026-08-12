@@ -123,6 +123,9 @@ export interface SavedSite {
   inputs: SiteInputs
   analysis: SiteAnalysis
   screeningArea?: ScreeningArea
+  // Ordered parcel assembly for V2 sites. `parcel` remains the compatibility
+  // mirror of the first item so older clients and integrations keep working.
+  parcels?: ParcelSnapshot[]
   parcel?: ParcelSnapshot
   authority?: JurisdictionAuthority
   jurisdiction?: JurisdictionProfile
@@ -313,6 +316,8 @@ export interface ParcelSnapshot {
   acreageKind?: 'assessor' | 'mapped'
   facts?: ParcelFacts
   provenance?: DataProvenance
+  coordinates?: Coordinates
+  boundary?: ScreeningArea['boundary']
 }
 
 export interface ScreeningArea {

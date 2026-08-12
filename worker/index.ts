@@ -73,6 +73,7 @@ const EXACT_PROVIDER_HOSTS = new Set([
   'geodata.epa.gov',
   'geodata.hawaii.gov',
   'geogimstest.houstontx.gov',
+  'gisweb.fortbendcountytx.gov',
   'gis.arkansas.gov',
   'gis.charlottenc.gov',
   'gis.colorado.gov',

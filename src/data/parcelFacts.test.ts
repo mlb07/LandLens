@@ -55,11 +55,11 @@ describe('parcel fact normalization', () => {
 describe('parcel provider contracts', () => {
   const richAdapters = getParcelProviderContracts().filter((contract) => contract.factFields.length > 0)
 
-  it('audits all 58 adapters and enriches every source that publishes usable development facts', () => {
+  it('audits all 59 adapters and enriches every source that publishes usable development facts', () => {
     const contracts = getParcelProviderContracts()
-    expect(contracts).toHaveLength(58)
+    expect(contracts).toHaveLength(59)
     expect(contracts.every((adapter) => ['enriched', 'audited-no-public-facts'].includes(adapter.factStatus))).toBe(true)
-    expect(richAdapters).toHaveLength(57)
+    expect(richAdapters).toHaveLength(58)
     expect(contracts.filter((adapter) => adapter.factStatus === 'audited-no-public-facts').map((adapter) => adapter.id)).toEqual(['kentucky-jefferson-county-parcels'])
   })
 

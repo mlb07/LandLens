@@ -21,6 +21,15 @@ playwright-report
 test-results
 *.local
 
+# Python V2 service and ingestion tooling
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+v2/reports/
+v2/data/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

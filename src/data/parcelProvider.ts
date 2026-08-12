@@ -23,6 +23,32 @@ interface ObjectIdResponse {
   error?: { message?: string }
 }
 
+interface CanonicalParcelResponse {
+  id: string
+  state_code: string
+  county_fips: string
+  status: string
+  situs_address?: string | null
+  gis_acres?: string | number | null
+  appraisal_acres?: string | number | null
+  effective_date?: string | null
+  geometry?: ScreeningArea['boundary'] | null
+  legal_description?: string | null
+  land_use_code?: string | null
+  land_use_description?: string | null
+  assessed_value?: string | number | null
+  market_value?: string | number | null
+  attributes?: Record<string, unknown>
+  provenance?: {
+    dataset_name?: string
+    publisher?: string
+    source_url?: string
+    effective_date?: string | null
+    artifact_checksum_sha256?: string
+    limitations?: string | null
+  }
+}
+
 interface ParcelFieldMap {
   ids: string[]
   names: Array<string | string[]>
@@ -167,6 +193,35 @@ const parcelAdapters: ParcelAdapter[] = [
     } },
     source('Tarrant Appraisal District parcel layer hosted by City of Bedford', 'https://services3.arcgis.com/9GbPfrQRyZbRsXU4/arcgis/rest/services/Basemap_Layer/FeatureServer/113', 'Live Tarrant parcel layer', PARTIAL_STATE_NOTE),
     { bounds: { south: 32.49, west: -97.61, north: 33.06, east: -97.0 } },
+  ),
+  adapter(
+    'fort-bend-county-parcels', 'TX',
+    'https://gisweb.fortbendcountytx.gov/arcgis/rest/services/InteractiveMap/Parcels/FeatureServer/1',
+    {
+      ids: ['UID', 'CADReferenceNumber', 'PropertyNumber'],
+      names: ['Situs', 'Legal'],
+      assessorAcres: ['LandSizeAC'],
+      squareFeet: ['LandSizeFT'],
+      vintage: ['FBC_LOAD_DATE', 'last_edited_date'],
+      facts: {
+        situsAddress: ['Situs'],
+        legalDescription: ['Legal'],
+        propertyUseCode: ['LandStateCode'],
+        marketValue: ['TotalValue'],
+        assessedLandValue: ['LandValue'],
+        assessedImprovementValue: ['ImprovementValue'],
+        yearBuilt: ['YearBuilt'],
+        livingAreaSqFt: ['TotalLivingAreaSqFT'],
+        taxYear: ['FBC_LOAD_DATE'],
+      },
+    },
+    source(
+      'Fort Bend County CAD parcel service',
+      'https://gisweb.fortbendcountytx.gov/arcgis/rest/services/InteractiveMap/Parcels/FeatureServer/1',
+      'Biannual Fort Bend County CAD publication',
+      'Fort Bend County CAD parcel geometry and appraisal attributes are public screening data, not a boundary survey, title record, or current ownership verification.',
+    ),
+    { bounds: { south: 29.25, west: -96.10, north: 29.80, east: -95.41 }, timeoutMs: 15_000 },
   ),
 
   adapter(
@@ -557,6 +612,68 @@ async function queryAdapter(candidate: ParcelAdapter, coordinates: Coordinates, 
   }
 }
 
+/**
+ * Prefer the canonical V2 parcel service when it is configured and has an
+ * ingested parcel at this point. A miss or an unavailable V2 service falls
+ * through to the existing nationwide live-adapter registry, so rollout can be
+ * county-by-county without reducing current coverage.
+ */
+async function queryCanonicalParcel(coordinates: Coordinates, signal?: AbortSignal): Promise<ParcelSelection | undefined> {
+  const configured = (import.meta.env.VITE_V2_API_URL as string | undefined)?.trim().replace(/\/$/, '')
+  if (!configured) return undefined
+  const params = new URLSearchParams({ lat: String(coordinates.lat), lng: String(coordinates.lng) })
+  const controller = new AbortController()
+  const abort = () => controller.abort()
+  const timeout = window.setTimeout(() => controller.abort(), 8_000)
+  signal?.addEventListener('abort', abort, { once: true })
+  try {
+    const response = await fetch(`${configured}/api/v2/parcels/at?${params}`, { signal: controller.signal })
+    if (response.status === 404) return undefined
+    if (!response.ok) return undefined
+    const parcel = await response.json() as CanonicalParcelResponse
+    if (!parcel.id || !parcel.geometry || (parcel.geometry.type !== 'Polygon' && parcel.geometry.type !== 'MultiPolygon')) return undefined
+    const appraisalAcres = Number(parcel.appraisal_acres)
+    const gisAcres = Number(parcel.gis_acres)
+    const acres = Number.isFinite(appraisalAcres) && appraisalAcres > 0
+      ? appraisalAcres
+      : Number.isFinite(gisAcres) && gisAcres > 0 ? gisAcres : calculateParcelAreaAcres(parcel.geometry)
+    const provenance: DataProvenance = {
+      source: parcel.provenance?.dataset_name || parcel.provenance?.publisher || 'LandLens V2 canonical parcel database',
+      sourceUrl: parcel.provenance?.source_url || configured,
+      vintage: parcel.effective_date || parcel.provenance?.effective_date || undefined,
+      coverageNote: [
+        parcel.provenance?.limitations,
+        parcel.provenance?.artifact_checksum_sha256 ? `Imported artifact SHA-256: ${parcel.provenance.artifact_checksum_sha256}` : undefined,
+      ].filter(Boolean).join(' '),
+    }
+    return {
+      status: 'found',
+      message: 'Versioned canonical parcel matched at the selected point.',
+      id: parcel.id,
+      name: parcel.situs_address || `Parcel ${parcel.id.slice(0, 8)}`,
+      acres,
+      acreageKind: Number.isFinite(appraisalAcres) && appraisalAcres > 0 ? 'assessor' : acres ? 'mapped' : undefined,
+      boundary: parcel.geometry,
+      provenance,
+      facts: {
+        situsAddress: parcel.situs_address || undefined,
+        county: parcel.county_fips,
+        propertyUseCode: parcel.land_use_code || undefined,
+        propertyUseDescription: parcel.land_use_description || undefined,
+        legalDescription: parcel.legal_description || undefined,
+        assessedTotalValue: Number(parcel.assessed_value) || undefined,
+        marketValue: Number(parcel.market_value) || undefined,
+      },
+    }
+  } catch (error) {
+    if (signal?.aborted) throw error
+    return undefined
+  } finally {
+    window.clearTimeout(timeout)
+    signal?.removeEventListener('abort', abort)
+  }
+}
+
 export function formatParcelAcres(acres: number) {
   const digits = acres < 1 ? 3 : 2
   return acres.toFixed(digits).replace(/\.?0+$/, '')
@@ -584,6 +701,12 @@ export async function fetchParcelAt(coordinates: Coordinates, stateCode: string,
   const cacheKey = `${stateCode}:${coordinates.lat.toFixed(5)},${coordinates.lng.toFixed(5)}`
   const cached = parcelCache.get(cacheKey)
   if (cached && cached.expiresAt > Date.now()) return cached.result
+
+  const canonical = await queryCanonicalParcel(coordinates, signal)
+  if (canonical?.status === 'found') {
+    parcelCache.set(cacheKey, { result: canonical, expiresAt: Date.now() + 10 * 60_000 })
+    return canonical
+  }
 
   const candidates = parcelAdapters.filter((candidate) => candidate.stateCode === stateCode && includesPoint(candidate, coordinates))
   if (!candidates.length) {

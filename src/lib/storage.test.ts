@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { clearSavedSites, loadSites, saveSites, SOFT_SAVE_LIMIT_CHARS } from './storage'
-import type { SavedSite } from '../types/site'
+import { analyzeSite } from './scoring'
+import { EMPTY_SITE_INPUTS, type SavedSite } from '../types/site'
 
 const STORAGE_KEY_V2 = 'landlens.saved-sites.v2'
 const STORAGE_KEY_V1 = 'landlens.saved-sites.v1'
@@ -81,6 +82,8 @@ describe('storage', () => {
     expect(loaded).toHaveLength(1)
     expect(loaded[0].id).toBe('test-1')
     expect(loaded[0].parcel?.facts).toEqual({ marketValue: 500_000, zoning: 'C2', yearBuilt: 2001 })
+    expect(loaded[0].parcels).toHaveLength(1)
+    expect(loaded[0].parcels?.[0].id).toBe('P-100')
     expect(loaded[0].jurisdiction?.futureLandUse).toBe('Single Family')
     expect(loaded[0].authority?.countyName).toBe('Travis County')
     expect(loaded[0].inputs.proposedUse).toBe('single_family')
@@ -107,6 +110,19 @@ describe('storage', () => {
     expect(localStorage.getItem(STORAGE_KEY_V2)).not.toBeNull()
     // v1 key should be cleared
     expect(localStorage.getItem(STORAGE_KEY_V1)).toBeNull()
+  })
+
+  it('preserves an ordered multi-parcel assembly and compatibility parcel', () => {
+    const assembled = makeLegacySite()
+    assembled.analysis = analyzeSite(assembled.coordinates, { ...EMPTY_SITE_INPUTS, ...assembled.inputs })
+    assembled.parcels = [{ id: 'A', acres: 3 }, { id: 'B', acres: 7 }]
+    assembled.parcel = { id: 'stale-legacy' }
+    localStorage.setItem(STORAGE_KEY_V2, JSON.stringify([assembled]))
+    const [loaded] = loadSites()
+    expect(loaded.parcels?.map((parcel) => parcel.id)).toEqual(['A', 'B'])
+    expect(loaded.parcel?.id).toBe('A')
+    expect(loaded.analysis.finalScore).toBeNull()
+    expect(loaded.analysis.verdict).toBe('Assembly-wide enrichment required')
   })
 
   it('preserves user inputs during migration', () => {

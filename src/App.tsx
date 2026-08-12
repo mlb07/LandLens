@@ -4,6 +4,7 @@ import { MapExplorer } from './components/MapExplorer'
 const SavedSites = lazy(() => import('./components/SavedSites').then(m => ({ default: m.SavedSites })))
 import { ScorePanel } from './components/ScorePanel'
 import { SiteForm } from './components/SiteForm'
+import { SiteAssemblyPanel } from './components/SiteAssemblyPanel'
 const SiteReport = lazy(() => import('./components/SiteReport').then(m => ({ default: m.SiteReport })))
 import { fetchOfficialSiteData, OFFICIAL_SOURCE_COUNT, type OfficialSiteData } from './data/officialDataProvider'
 import { fetchParcelAt, formatParcelAcres } from './data/parcelProvider'
@@ -17,6 +18,7 @@ import { rescreenSites, screenBatch, type BatchScreeningResult, type BatchScreen
 import { deleteCloudSite, listCloudSites, mergeSitesByUpdatedAt, putCloudSite, SiteConflictError } from './data/siteRepository'
 import { analyzeSite, SCORING_VERSION } from './lib/scoring'
 import { computePriceEconomics } from './lib/valuation'
+import { analysisForParcelAssembly, parcelKey, parcelsOfSite, summarizeParcels, uniqueParcels } from './lib/siteParcels'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { loadSites, saveSites } from './lib/storage'
 import { EMPTY_SITE_INPUTS, type BuildableEnvelopeSnapshot, type Coordinates, type ParcelSelection, type ParcelSnapshot, type SavedSite, type SiteAnalysis, type SiteInputs, type SiteStage } from './types/site'
@@ -72,9 +74,9 @@ function savePendingDeletes(ownerFingerprint: string, pending: PendingDelete[]) 
 // etc.). Idempotent — safe to call once at module load.
 registerDefaultLocalAdapters()
 
-function snapshotParcel(parcel?: ParcelSelection): ParcelSnapshot | undefined {
+function snapshotParcel(parcel?: ParcelSelection, coordinates?: Coordinates): ParcelSnapshot | undefined {
   if (parcel?.status !== 'found' || !parcel.id) return undefined
-  return { id: parcel.id, acres: parcel.acres, acreageKind: parcel.acreageKind, facts: parcel.facts, provenance: parcel.provenance }
+  return { id: parcel.id, acres: parcel.acres, acreageKind: parcel.acreageKind, facts: parcel.facts, provenance: parcel.provenance, coordinates, boundary: parcel.boundary }
 }
 
 function snapshotBuildableEnvelope(overlays?: ParcelOverlayData | null): BuildableEnvelopeSnapshot | undefined {
@@ -84,12 +86,13 @@ function snapshotBuildableEnvelope(overlays?: ParcelOverlayData | null): Buildab
 }
 
 function restoreParcel(site: SavedSite): ParcelSelection | undefined {
-  if (!site.parcel) return undefined
+  const savedParcel = parcelsOfSite(site)[0]
+  if (!savedParcel) return undefined
   return {
     status: 'found', message: 'Saved public parcel snapshot; refreshing live source.',
-    id: site.parcel.id, acres: site.parcel.acres, acreageKind: site.parcel.acreageKind,
-    facts: site.parcel.facts, provenance: site.parcel.provenance,
-    boundary: site.screeningArea?.kind === 'parcel' ? site.screeningArea.boundary : undefined,
+    id: savedParcel.id, acres: savedParcel.acres, acreageKind: savedParcel.acreageKind,
+    facts: savedParcel.facts, provenance: savedParcel.provenance,
+    boundary: savedParcel.boundary ?? (site.screeningArea?.kind === 'parcel' ? site.screeningArea.boundary : undefined),
   }
 }
 
@@ -109,6 +112,7 @@ function App() {
   const [analysisLoading, setAnalysisLoading] = useState(false)
   const [sourcesPending, setSourcesPending] = useState(0)
   const [parcel, setParcel] = useState<ParcelSelection>()
+  const [parcelAssembly, setParcelAssembly] = useState<ParcelSnapshot[]>([])
   const [parcelLoading, setParcelLoading] = useState(false)
   const [sites, setSites] = useState<SavedSite[]>([])
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('checking')
@@ -411,7 +415,8 @@ function App() {
 
   function selectCoordinates(next: Coordinates, nextStateCode = activeStateCode) {
     const state = getStateDefinition(nextStateCode)
-    const nextInputs = { ...EMPTY_SITE_INPUTS, location: state.name }
+    const continuingAssembly = parcelAssembly.length > 0 && state.code === activeStateCode
+    const nextInputs = continuingAssembly ? inputsRef.current : { ...EMPTY_SITE_INPUTS, location: state.name }
     setHasSelection(true)
     setActiveStateCode(state.code)
     setCoordinates(next)
@@ -431,7 +436,10 @@ function App() {
     setAnalysisLoading(true)
     setSourcesPending(OFFICIAL_SOURCE_COUNT)
     setAnalysis(analyzeSite(next, nextInputs))
-    setCurrentId(null)
+    if (!continuingAssembly) {
+      setParcelAssembly([])
+      setCurrentId(null)
+    }
     setDirty(false)
     setPanelTab('analysis')
   }
@@ -470,6 +478,7 @@ function App() {
     hazardsRef.current = null
     setOfficialData(undefined)
     setParcel(undefined)
+    setParcelAssembly([])
     setOverlays(null)
     setHazards(null)
     setHazardsLoading(false)
@@ -592,21 +601,27 @@ function App() {
     const state = getStateDefinition(activeStateCode)
     const existingSite = sites.find((site) => site.id === currentId)
     const finalInputs = { ...inputs, name: inputs.name.trim() || `${state.name} site ${coordinates.lat.toFixed(3)}, ${coordinates.lng.toFixed(3)}` }
-    const finalAnalysis = analyzeSite(coordinates, finalInputs, officialData, parcel?.status === 'found', overlays, hazards, parcel)
-    const screeningArea = parcel?.status === 'found' && parcel.boundary
-      ? { kind: 'parcel' as const, provider: parcel.provenance?.source, boundary: parcel.boundary }
-      : existingSite?.screeningArea ?? { kind: 'point' as const }
+    const currentParcel = snapshotParcel(parcel, coordinates)
+    const assembledParcels = uniqueParcels(parcelAssembly.length ? parcelAssembly : currentParcel ? [currentParcel] : existingSite ? parcelsOfSite(existingSite) : [])
+    const finalAnalysis = analysisForParcelAssembly(analyzeSite(coordinates, finalInputs, officialData, parcel?.status === 'found', overlays, hazards, parcel), assembledParcels.length)
+    const screeningArea = assembledParcels.length > 1
+      ? { kind: 'custom' as const, provider: 'Ordered parcel assembly; boundaries are not geometrically unioned' }
+      : assembledParcels[0]?.boundary
+        ? { kind: 'parcel' as const, provider: assembledParcels[0].provenance?.source, boundary: assembledParcels[0].boundary }
+        : existingSite?.screeningArea ?? { kind: 'point' as const }
     const now = new Date().toISOString()
-    const parcelSnapshot = snapshotParcel(parcel) ?? existingSite?.parcel
+    const parcelSnapshot = assembledParcels[0] ?? existingSite?.parcel
     const jurisdiction = jurisdictionProfile ?? existingSite?.jurisdiction
     const authority = officialData?.authority.available ? officialData.authority.value : existingSite?.authority
-    const buildableEnvelope = snapshotBuildableEnvelope(overlays) ?? existingSite?.buildableEnvelope
+    // The live overlay calculation covers only the currently loaded parcel.
+    // Never present that geometry as an assembly-wide envelope.
+    const buildableEnvelope = assembledParcels.length > 1 ? undefined : snapshotBuildableEnvelope(overlays) ?? existingSite?.buildableEnvelope
     let saved: boolean
     if (currentId) {
-      const next = sites.map((site) => site.id === currentId ? { ...site, stateCode: activeStateCode, inputs: finalInputs, coordinates, analysis: finalAnalysis, screeningArea, parcel: parcelSnapshot, authority, jurisdiction, buildableEnvelope, updatedAt: now } : site)
+      const next = sites.map((site) => site.id === currentId ? { ...site, stateCode: activeStateCode, inputs: finalInputs, coordinates, analysis: finalAnalysis, screeningArea, parcels: assembledParcels, parcel: parcelSnapshot, authority, jurisdiction, buildableEnvelope, updatedAt: now } : site)
       saved = persistSites(next)
     } else {
-      const savedSite: SavedSite = { id: crypto.randomUUID(), stage: 'new', stateCode: activeStateCode, inputs: finalInputs, coordinates, analysis: finalAnalysis, screeningArea, parcel: parcelSnapshot, authority, jurisdiction, buildableEnvelope, createdAt: now, updatedAt: now }
+      const savedSite: SavedSite = { id: crypto.randomUUID(), stage: 'new', stateCode: activeStateCode, inputs: finalInputs, coordinates, analysis: finalAnalysis, screeningArea, parcels: assembledParcels, parcel: parcelSnapshot, authority, jurisdiction, buildableEnvelope, createdAt: now, updatedAt: now }
       saved = persistSites([savedSite, ...sites])
       if (saved) setCurrentId(savedSite.id)
     }
@@ -632,6 +647,7 @@ function App() {
     hazardsRef.current = null
     setOfficialData(undefined)
     setParcel(restoredParcel)
+    setParcelAssembly(parcelsOfSite(site))
     setOverlays(null)
     setHazards(null)
     setHazardsLoading(true)
@@ -656,20 +672,58 @@ function App() {
   function reportCurrent() {
     if (!hasSelection || screeningBusy) return
     const existingSite = sites.find((site) => site.id === currentId)
-    const parcelSnapshot = snapshotParcel(parcel) ?? existingSite?.parcel
+    const currentParcel = snapshotParcel(parcel, coordinates)
+    const assembledParcels = uniqueParcels(parcelAssembly.length ? parcelAssembly : currentParcel ? [currentParcel] : existingSite ? parcelsOfSite(existingSite) : [])
+    const parcelSnapshot = assembledParcels[0] ?? existingSite?.parcel
     const site: SavedSite = {
       id: currentId ?? 'preview', stage: existingSite?.stage ?? 'new', stateCode: activeStateCode, coordinates, inputs,
-      analysis: dirty ? analyzeSite(coordinates, inputs, officialData, parcel?.status === 'found', overlays, hazards, parcel) : analysis,
-      screeningArea: parcel?.status === 'found' && parcel.boundary
-        ? { kind: 'parcel', provider: parcel.provenance?.source, boundary: parcel.boundary }
+      analysis: analysisForParcelAssembly(dirty ? analyzeSite(coordinates, inputs, officialData, parcel?.status === 'found', overlays, hazards, parcel) : analysis, assembledParcels.length),
+      screeningArea: assembledParcels.length > 1
+        ? { kind: 'custom', provider: 'Ordered parcel assembly; boundaries are not geometrically unioned' }
+        : assembledParcels[0]?.boundary
+        ? { kind: 'parcel', provider: assembledParcels[0].provenance?.source, boundary: assembledParcels[0].boundary }
         : existingSite?.screeningArea ?? { kind: 'point' },
+      parcels: assembledParcels,
       parcel: parcelSnapshot,
       authority: officialData?.authority.available ? officialData.authority.value : existingSite?.authority,
       jurisdiction: jurisdictionProfile ?? existingSite?.jurisdiction,
-      buildableEnvelope: snapshotBuildableEnvelope(overlays) ?? existingSite?.buildableEnvelope,
+      buildableEnvelope: assembledParcels.length > 1 ? undefined : snapshotBuildableEnvelope(overlays) ?? existingSite?.buildableEnvelope,
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     }
     showReport(site, 'explorer')
+  }
+
+  function setAssembly(next: ParcelSnapshot[]) {
+    const unique = uniqueParcels(next)
+    setParcelAssembly(unique)
+    const summary = summarizeParcels(unique)
+    const nextInputs = { ...inputsRef.current, acres: summary.acreageParcelCount > 0 ? formatParcelAcres(summary.summedAcres) : '' }
+    inputsRef.current = nextInputs
+    setInputs(nextInputs)
+    setDirty(true)
+  }
+
+  function addCurrentParcel() {
+    const snapshot = snapshotParcel(parcel, coordinates)
+    if (!snapshot) return
+    if (parcelAssembly.some((item) => parcelKey(item) === parcelKey(snapshot))) {
+      notify('That parcel is already in this site assembly', 3500, 'warning')
+      return
+    }
+    setAssembly([...parcelAssembly, snapshot])
+    notify(`Parcel ${snapshot.id} added to the site assembly`)
+  }
+
+  function removeAssembledParcel(removed: ParcelSnapshot) {
+    setAssembly(parcelAssembly.filter((item) => parcelKey(item) !== parcelKey(removed)))
+  }
+
+  function clearParcelAssembly() {
+    setParcelAssembly([])
+    const nextInputs = { ...inputsRef.current, acres: parcel?.status === 'found' && parcel.acres ? formatParcelAcres(parcel.acres) : '' }
+    inputsRef.current = nextInputs
+    setInputs(nextInputs)
+    setDirty(true)
   }
 
   function deleteSite(id: string) {
@@ -754,7 +808,8 @@ function App() {
   }
 
   const liveNetAcres = (overlays?.buildableEnvelope.available ? overlays.buildableEnvelope.value?.adjustedNetAcres : undefined) ?? overlays?.netDevelopable?.netDevelopableAcres
-  const priceEconomics = computePriceEconomics({ estimatedPrice: inputs.estimatedPrice, netAcres: liveNetAcres, grossAcres: inputs.acres, facts: parcel?.facts })
+  const priceEconomics = computePriceEconomics({ estimatedPrice: inputs.estimatedPrice, netAcres: parcelAssembly.length > 1 ? undefined : liveNetAcres, grossAcres: inputs.acres, facts: parcel?.facts })
+  const displayedAnalysis = analysisForParcelAssembly(analysis, parcelAssembly.length)
   const screeningBusy = analysisLoading || parcelLoading || overlaysLoading || hazardsLoading || sourcesPending > 0
 
   if (view === 'saved') return <AppFrame stateCode={activeStateCode} sitesCount={sites.length} syncStatus={syncStatus} onRetrySync={retryPortfolioSync} active={view} mobileMenu={mobileMenu} setMobileMenu={setMobileMenu} onNavigate={navigate} onStateChange={changeState}><ErrorBoundary variant="inline" title="the portfolio" resetKeys={[sites.length]}><Suspense fallback={<div className="lazy-loading">Loading…</div>}><SavedSites sites={sites} mutationsDisabled={syncStatus === 'checking' || syncStatus === 'error'} onOpen={openSite} onReport={showReport} onDelete={deleteSite} onSetStage={setSiteStage} onRestoreBackup={restoreBackup} onExplore={() => navigate('explorer')} onImportBatch={importBatch} onRescreenOutdated={rescreenOutdated} /></Suspense></ErrorBoundary>{toast && <Toast notice={toast} />}</AppFrame>
@@ -765,7 +820,7 @@ function App() {
       <main className="explorer-layout">
         <div className="map-column">
           <ErrorBoundary variant="inline" title="the map" resetKeys={[activeStateCode]}>
-            <MapExplorer key={activeStateCode} stateCode={activeStateCode} coordinates={coordinates} selected={hasSelection} parcel={parcel} parcelLoading={parcelLoading} overlays={overlays} onSelect={selectCoordinates} onLocationLabel={setLocationLabel} />
+            <MapExplorer key={activeStateCode} stateCode={activeStateCode} coordinates={coordinates} selected={hasSelection} parcel={parcel} assembledParcels={parcelAssembly} parcelLoading={parcelLoading} overlays={overlays} onSelect={selectCoordinates} onLocationLabel={setLocationLabel} />
           </ErrorBoundary>
           {hasSelection ? <div className="map-site-strip">
             <div className="selected-coordinate-icon"><MapPin size={18} /></div>
@@ -774,16 +829,17 @@ function App() {
             <div className="coordinates"><span>LNG</span>{coordinates.lng.toFixed(6)}</div>
             <button onClick={showResults}>View results <ChevronRight size={15} /></button>
           </div> : <div className="map-site-strip map-start-strip"><div className="selected-coordinate-icon"><MousePointer2 size={18} /></div><div><span>No site selected</span><strong>Search an address or click a parcel to begin</strong><small>Your state capital is only the map viewport—not a screened site.</small></div></div>}
+          {hasSelection && <SiteAssemblyPanel parcel={parcel} parcels={parcelAssembly} onAdd={addCurrentParcel} onRemove={removeAssembledParcel} onClear={clearParcelAssembly} />}
         </div>
 
         <aside className="site-panel" ref={sitePanelRef}>
           <div className="panel-tabs" role="tablist" aria-label="Site workspace" onKeyDown={movePanelTab}>
-            <button id="analysis-tab" role="tab" tabIndex={panelTab === 'analysis' ? 0 : -1} aria-selected={panelTab === 'analysis'} aria-controls="site-panel-content" disabled={!hasSelection} className={panelTab === 'analysis' ? 'active' : ''} onClick={() => setPanelTab('analysis')}>Analysis {hasSelection && <em>{analysisLoading ? '…' : (analysis.gatedToManual ? 'Review' : (analysis.finalScore ?? '—'))}</em>}</button>
+            <button id="analysis-tab" role="tab" tabIndex={panelTab === 'analysis' ? 0 : -1} aria-selected={panelTab === 'analysis'} aria-controls="site-panel-content" disabled={!hasSelection} className={panelTab === 'analysis' ? 'active' : ''} onClick={() => setPanelTab('analysis')}>Analysis {hasSelection && <em>{analysisLoading ? '…' : (displayedAnalysis.gatedToManual ? 'Review' : (displayedAnalysis.finalScore ?? '—'))}</em>}</button>
             <button id="details-tab" role="tab" tabIndex={panelTab === 'details' ? 0 : -1} aria-selected={panelTab === 'details'} aria-controls="site-panel-content" disabled={!hasSelection} className={panelTab === 'details' ? 'active' : ''} onClick={() => setPanelTab('details')}>Site inputs</button>
           </div>
           <div id="site-panel-content" role="tabpanel" aria-labelledby={`${panelTab}-tab`} className="panel-scroll" ref={panelScrollRef} tabIndex={0} aria-label={panelTab === 'details' ? 'Site inputs' : 'Site analysis'}>
             <ErrorBoundary variant="inline" title={panelTab === 'details' ? 'the input panel' : 'the analysis panel'} resetKeys={[coordinates.lat, coordinates.lng, currentId, panelTab]}>
-              {!hasSelection ? <StartPanel stateName={getStateDefinition(activeStateCode).name} /> : panelTab === 'details' ? <SiteForm inputs={inputs} parcel={parcel} jurisdiction={jurisdictionProfile} authority={officialData?.authority.value} coverage={getCoverageTelemetry(coordinates, activeStateCode)} nationalContext={analysis.nationalContext} onChange={updateInputs} onAnalyze={runAnalysis} dirty={dirty} /> : <ScorePanel analysis={analysis} dirty={dirty} loading={analysisLoading} pendingSources={sourcesPending} fetchedAt={officialData?.fetchedAt} parcelOverlaysLoading={overlaysLoading} hazards={hazards} priceEconomics={priceEconomics} />}
+              {!hasSelection ? <StartPanel stateName={getStateDefinition(activeStateCode).name} /> : panelTab === 'details' ? <SiteForm inputs={inputs} parcel={parcel} jurisdiction={jurisdictionProfile} authority={officialData?.authority.value} coverage={getCoverageTelemetry(coordinates, activeStateCode)} nationalContext={displayedAnalysis.nationalContext} onChange={updateInputs} onAnalyze={runAnalysis} dirty={dirty} /> : <ScorePanel analysis={displayedAnalysis} dirty={dirty} loading={analysisLoading} pendingSources={sourcesPending} fetchedAt={officialData?.fetchedAt} parcelOverlaysLoading={parcelAssembly.length > 1 ? false : overlaysLoading} hazards={parcelAssembly.length > 1 ? null : hazards} priceEconomics={priceEconomics} />}
             </ErrorBoundary>
           </div>
           <div className="panel-actions">

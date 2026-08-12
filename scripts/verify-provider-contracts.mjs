@@ -41,6 +41,7 @@ const parcelSchemas = [
   ['Williamson County parcel facts', 'https://services1.arcgis.com/Xff0bbfp6vwIWmlU/arcgis/rest/services/WCAD_Tax_Parcels/FeatureServer/0', ['PARCELID', 'SITEADDRESS', 'USEDSCRP', 'CLASSDSCRP', 'LNDVALUE', 'CNTASSDVAL', 'WATERSERV', 'SEWERSERV']],
   ['Montgomery County parcel facts', 'https://services1.arcgis.com/PRoAPGnMSUqvTrzq/arcgis/rest/services/Tax_Parcel_view/FeatureServer/0', ['PIN', 'situs', 'stateCd', 'legalDescription', 'imprvActualYearBuilt', 'imprvMainArea', 'pYear']],
   ['Tarrant County parcel facts', 'https://services3.arcgis.com/9GbPfrQRyZbRsXU4/arcgis/rest/services/Basemap_Layer/FeatureServer/113', ['TAXPIN', 'Situs_Addr', 'Property_C', 'State_Use_', 'LegalDescr', 'Land_Value', 'Total_Valu', 'Year_Built', 'Living_Are']],
+  ['Fort Bend County parcel facts', 'https://gisweb.fortbendcountytx.gov/arcgis/rest/services/InteractiveMap/Parcels/FeatureServer/1', ['UID', 'CADReferenceNumber', 'PropertyNumber', 'Situs', 'Legal', 'LandSizeAC', 'LandSizeFT', 'LandStateCode', 'TotalValue', 'LandValue', 'ImprovementValue']],
   ['Florida statewide parcel facts', 'https://services9.arcgis.com/Gh9awoU677aKree0/arcgis/rest/services/Florida_Statewide_Cadastral/FeatureServer/0', ['PARCEL_ID', 'DOR_UC', 'JV', 'LND_VAL', 'SALE_PRC1', 'SALE_YR1', 'ACT_YR_BLT', 'TOT_LVG_AR']],
   ['Connecticut statewide parcel facts', 'https://services3.arcgis.com/3FL1kr7L4LvwA2Kb/arcgis/rest/services/Connecticut_CAMA_and_Parcel_Layer/FeatureServer/0', ['Parcel_ID', 'Zone', 'State_Use_Description', 'Assessed_Total', 'Appraised_Land', 'Sale_Price', 'Sale_Date', 'Living_Area']],
   ['Montana statewide parcel facts', 'https://services.arcgis.com/qnjIrwR8z5Izc0ij/arcgis/rest/services/Montana_Cadastral_Framework/FeatureServer/1', ['PARCELID', 'PropType', 'LegalDescriptionShort', 'TotalValue', 'TotalLandValue', 'TotalBuildingValue', 'ForestAcres', 'GrazingAcres']],
@@ -57,7 +58,7 @@ for (const [name, url, requiredFields] of parcelSchemas) {
 const parcelProviderSource = readFileSync(new URL('../src/data/parcelProvider.ts', import.meta.url), 'utf8')
 const auditedFactMappings = JSON.parse(readFileSync(new URL('../src/data/parcelFactMappings.json', import.meta.url), 'utf8'))
 const adapterUrls = new Map([...parcelProviderSource.matchAll(/adapter\(\s*['"]([^'"]+)['"]\s*,\s*['"][A-Z]{2}['"]\s*,\s*['"]([^'"]+)['"]/g)].map((match) => [match[1], match[2]]))
-if (adapterUrls.size !== 58) throw new Error(`Expected 58 registered parcel adapters, found ${adapterUrls.size}.`)
+if (adapterUrls.size !== 59) throw new Error(`Expected 59 registered parcel adapters, found ${adapterUrls.size}.`)
 if (Object.keys(auditedFactMappings).length !== 46) throw new Error(`Expected 46 audited fact mappings, found ${Object.keys(auditedFactMappings).length}.`)
 
 function mappingFields(mapping) {

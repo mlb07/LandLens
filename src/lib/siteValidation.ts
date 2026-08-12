@@ -33,6 +33,17 @@ function isOptionalEnum(value: unknown, options: Set<string>): boolean {
   return value === undefined || (typeof value === 'string' && options.has(value))
 }
 
+function isParcelSnapshot(value: unknown): boolean {
+  if (!isRecord(value) || typeof value.id !== 'string' || value.id.length < 1 || value.id.length > 500) return false
+  if (value.acres !== undefined && !isFiniteBetween(value.acres, 0, 100_000_000)) return false
+  if (value.acreageKind !== undefined && value.acreageKind !== 'assessor' && value.acreageKind !== 'mapped') return false
+  if (value.coordinates !== undefined) {
+    if (!isRecord(value.coordinates)) return false
+    if (!isFiniteBetween(value.coordinates.lat, -90, 90) || !isFiniteBetween(value.coordinates.lng, -180, 180)) return false
+  }
+  return true
+}
+
 export function isSavedSiteEnvelope(value: unknown): value is SavedSite {
   if (!isRecord(value)) return false
   if (typeof value.id !== 'string' || !SAVED_SITE_ID_PATTERN.test(value.id)) return false
@@ -41,6 +52,8 @@ export function isSavedSiteEnvelope(value: unknown): value is SavedSite {
   if (!isFiniteBetween(value.coordinates.lat, -90, 90) || !isFiniteBetween(value.coordinates.lng, -180, 180)) return false
   if (!isIsoTimestamp(value.createdAt) || !isIsoTimestamp(value.updatedAt)) return false
   if (!isOptionalEnum(value.stage, SITE_STAGES)) return false
+  if (value.parcel !== undefined && !isParcelSnapshot(value.parcel)) return false
+  if (value.parcels !== undefined && (!Array.isArray(value.parcels) || value.parcels.length > 500 || !value.parcels.every(isParcelSnapshot))) return false
 
   const inputs = value.inputs
   if (!isRecord(inputs)) return false
