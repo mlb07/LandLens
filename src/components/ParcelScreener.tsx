@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import { AlertTriangle, ArrowLeft, ArrowRight, Database, ExternalLink, Filter, LocateFixed, Search } from 'lucide-react'
+import { knownCountyName, loadCounties, US_STATES, type CountyOption } from '../data/countyCatalog'
 import { getV2ApiBase, screenV2Parcels, type V2ScreenerFilters, type V2ScreenerParcel, type V2ScreenerResponse } from '../data/v2Api'
 
 const DEFAULT_FILTERS: V2ScreenerFilters = {
@@ -32,19 +33,48 @@ export function ParcelScreener({ stateCode, onOpenParcel }: {
   onOpenParcel: (parcel: V2ScreenerParcel) => void
 }) {
   const [filters, setFilters] = useState<V2ScreenerFilters>({ ...DEFAULT_FILTERS, stateCode, countyFips: stateCode === 'TX' ? '48157' : '' })
+  const [counties, setCounties] = useState<CountyOption[]>([])
+  const [countyInput, setCountyInput] = useState(stateCode === 'TX' ? 'Fort Bend County' : '')
+  const [countyDirectoryLoading, setCountyDirectoryLoading] = useState(true)
   const [result, setResult] = useState<V2ScreenerResponse>()
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const configured = Boolean(getV2ApiBase())
+  const countyListId = useId()
+  const countyNames = useMemo(() => new Map(counties.map((county) => [county.fips, county.name])), [counties])
+
+  useEffect(() => {
+    let current = true
+    void loadCounties(filters.stateCode).then((options) => {
+      if (!current) return
+      setCounties(options)
+      setCountyDirectoryLoading(false)
+    })
+    return () => { current = false }
+  }, [filters.stateCode])
 
   function patch(next: Partial<V2ScreenerFilters>) {
     setFilters((current) => ({ ...current, ...next }))
   }
 
+  function chooseState(nextState: string) {
+    setCountyInput('')
+    setCounties([])
+    setCountyDirectoryLoading(true)
+    setResult(undefined)
+    setError('')
+    patch({ stateCode: nextState, countyFips: '', offset: 0 })
+  }
+
+  function chooseCounty(value: string) {
+    setCountyInput(value)
+    const selected = counties.find((county) => county.name.toLocaleLowerCase() === value.trim().toLocaleLowerCase())
+    patch({ countyFips: selected?.fips ?? '', offset: 0 })
+  }
+
   async function run(nextOffset = 0) {
     setError('')
-    if (filters.stateCode && !/^[A-Za-z]{2}$/.test(filters.stateCode)) return setError('State must be a two-letter code.')
-    if (filters.countyFips && !/^\d{5}$/.test(filters.countyFips)) return setError('County must use its five-digit FIPS code.')
+    if (!filters.countyFips) return setError('Choose a county from the county-name suggestions before running the screen.')
     if (filters.minAcres !== undefined && filters.maxAcres !== undefined && filters.minAcres > filters.maxAcres) return setError('Minimum acreage cannot exceed maximum acreage.')
     setLoading(true)
     try {
@@ -53,7 +83,9 @@ export function ParcelScreener({ stateCode, onOpenParcel }: {
       patch({ offset: nextOffset })
     } catch (reason) {
       const detail = reason instanceof Error ? reason.message : String(reason)
-      setError(`${detail} Countywide screening requires the canonical V2 service, ingested parcel coverage, and active precomputed metrics; the nationwide point-screen fallback is intentionally not used here.`)
+      setError(configured
+        ? `${detail} This county may not have indexed parcels and current screening data yet.`
+        : 'Countywide screening data has not been connected to this LandLens deployment yet. The regular map and parcel lookup still work while countywide indexing is prepared.')
     } finally {
       setLoading(false)
     }
@@ -64,13 +96,13 @@ export function ParcelScreener({ stateCode, onOpenParcel }: {
       <div className="page-title-row">
         <div><div className="eyebrow"><Filter size={14} /> Canonical parcel discovery</div><h1>Parcel Screener</h1><p>Find candidates using versioned county data and precomputed site-screening evidence. Filters only apply where the canonical database publishes the required metric.</p></div>
       </div>
-      {!configured && <div className="screener-setup"><Database size={19} /><div><strong>Canonical API URL is not configured in this frontend.</strong><p>LandLens can check the deployment’s optional same-origin <code>/api/v2</code> bridge, but it will show setup unavailable unless that bridge is connected to the canonical service. Set <code>VITE_V2_API_URL</code> for an explicit public endpoint. No nationwide point result is substituted for these countywide filters.</p></div></div>}
+      {!configured && <div className="screener-setup"><Database size={19} /><div><strong>Countywide screening data is being prepared.</strong><p>The regular map and parcel lookup remain available. This page will begin returning countywide candidates after LandLens’s indexed county database is connected; no setup codes or technical configuration are required from you.</p></div></div>}
       <section className="screener-layout">
         <form className="screener-filters" onSubmit={(event) => { event.preventDefault(); void run(0) }}>
           <div className="screener-filter-title"><Filter size={15} /><div><strong>Defensible filters</strong><span>Blank optional fields do not restrict results.</span></div></div>
           <div className="screener-filter-grid">
-            <label><span>State code</span><input maxLength={2} value={filters.stateCode} onChange={(event) => patch({ stateCode: event.target.value.toUpperCase() })} /></label>
-            <label><span>County FIPS</span><input inputMode="numeric" maxLength={5} value={filters.countyFips} onChange={(event) => patch({ countyFips: event.target.value })} placeholder="48157" /></label>
+            <label><span>State</span><select aria-label="State" value={filters.stateCode} onChange={(event) => chooseState(event.target.value)}>{US_STATES.map(([code, name]) => <option key={code} value={code}>{name}</option>)}</select></label>
+            <label><span>County</span><input aria-label="County" list={countyListId} value={countyInput} onChange={(event) => chooseCounty(event.target.value)} placeholder={countyDirectoryLoading ? 'Loading counties…' : 'Type a county name'} autoComplete="off" /><datalist id={countyListId}>{counties.map((county) => <option key={county.fips} value={county.name} />)}</datalist></label>
             <label><span>Minimum acres</span><input type="number" min="0" step="0.1" value={filters.minAcres ?? ''} onChange={(event) => patch({ minAcres: numeric(event.target.value) })} /></label>
             <label><span>Maximum acres</span><input type="number" min="0" step="0.1" value={filters.maxAcres ?? ''} onChange={(event) => patch({ maxAcres: numeric(event.target.value) })} /></label>
             {percentFilter('Floodway area', filters.maxFloodwayPct, (value) => patch({ maxFloodwayPct: value }))}
@@ -89,11 +121,11 @@ export function ParcelScreener({ stateCode, onOpenParcel }: {
         </form>
         <section className="screener-results" aria-live="polite">
           {error ? <div className="screener-empty error"><AlertTriangle size={25} /><strong>Canonical screening unavailable</strong><p>{error}</p></div>
-            : !result ? <div className="screener-empty"><Database size={25} /><strong>No countywide query has run</strong><p>Start with Fort Bend County’s FIPS code 48157 or choose another county that has canonical parcels and active precomputed metrics. Absence here means “not indexed or not matched,” never “constraint-free.”</p></div>
+            : !result ? <div className="screener-empty"><Database size={25} /><strong>No countywide query has run</strong><p>Choose Fort Bend County or another county with indexed parcels and current screening data. Absence here means “not indexed or not matched,” never “constraint-free.”</p></div>
               : result.items.length === 0 ? <div className="screener-empty"><Search size={25} /><strong>No indexed parcels matched</strong><p>This can mean the filters are too narrow, county coverage is not ingested, or one of the required precomputed metrics is unavailable. It does not prove that no suitable land exists.</p></div>
                 : <>
                   <div className="screener-results-title"><div><strong>{result.total.toLocaleString()} indexed matches</strong><span>Showing {result.offset + 1}–{Math.min(result.offset + result.items.length, result.total)}</span></div><p>Rank is not a recommendation. Review evidence completeness and limitations for every candidate.</p></div>
-                  <div className="screener-result-list">{result.items.map((parcel) => <ParcelResult key={parcel.id} parcel={parcel} onOpenParcel={onOpenParcel} />)}</div>
+                  <div className="screener-result-list">{result.items.map((parcel) => <ParcelResult key={parcel.id} parcel={parcel} countyName={countyNames.get(parcel.countyFips) ?? knownCountyName(parcel.countyFips)} onOpenParcel={onOpenParcel} />)}</div>
                   <div className="screener-pagination"><button className="secondary-button" disabled={loading || result.offset === 0} onClick={() => void run(Math.max(0, result.offset - result.limit))}><ArrowLeft size={15} /> Previous</button><button className="secondary-button" disabled={loading || result.offset + result.items.length >= result.total} onClick={() => void run(result.offset + result.limit)}>Next <ArrowRight size={15} /></button></div>
                 </>}
         </section>
@@ -102,10 +134,10 @@ export function ParcelScreener({ stateCode, onOpenParcel }: {
   )
 }
 
-function ParcelResult({ parcel, onOpenParcel }: { parcel: V2ScreenerParcel; onOpenParcel: (parcel: V2ScreenerParcel) => void }) {
+function ParcelResult({ parcel, countyName, onOpenParcel }: { parcel: V2ScreenerParcel; countyName?: string; onOpenParcel: (parcel: V2ScreenerParcel) => void }) {
   const primarySource = parcel.provenance[0]
   return <article className="screener-result-card">
-    <header><div><span>{parcel.parcelIdentifier || `Parcel ${parcel.id.slice(0, 8)}`}</span><h2>{parcel.situsAddress || 'No situs address published'}</h2><p>{parcel.stateCode} · County FIPS {parcel.countyFips}</p></div><div className="completeness-ring"><strong>{Math.round(parcel.dataCompleteness)}%</strong><span>evidence</span></div></header>
+    <header><div><span>{parcel.parcelIdentifier || `Parcel ${parcel.id.slice(0, 8)}`}</span><h2>{parcel.situsAddress || 'No situs address published'}</h2><p>{countyName ?? 'County name unavailable'} · {parcel.stateCode}</p></div><div className="completeness-ring"><strong>{Math.round(parcel.dataCompleteness)}%</strong><span>evidence</span></div></header>
     <dl><div><dt>GIS acres</dt><dd>{parcel.gisAcres?.toLocaleString(undefined, { maximumFractionDigits: 2 }) ?? 'Unknown'}</dd></div><div><dt>Appraisal acres</dt><dd>{parcel.appraisalAcres?.toLocaleString(undefined, { maximumFractionDigits: 2 }) ?? 'Unknown'}</dd></div><div><dt>Mapped unconstrained</dt><dd>{displayMetric(parcel, ['mapped_unconstrained_acres'])}</dd></div><div><dt>Unique constraints</dt><dd>{displayMetric(parcel, ['unique_constraint_percent', 'unique_constraint_pct'])}</dd></div><div><dt>Floodway</dt><dd>{displayMetric(parcel, ['floodway_pct', 'floodway_percent'])}</dd></div><div><dt>Wetlands</dt><dd>{displayMetric(parcel, ['wetlands_pct', 'wetlands_percent'])}</dd></div></dl>
     <div className="screener-provenance"><Database size={13} /><div><strong>{primarySource?.datasetName ?? 'Canonical provenance unavailable'}</strong><span>{[primarySource?.publisher, primarySource?.effectiveDate && `effective ${primarySource.effectiveDate}`, parcel.precomputedAt && `computed ${parcel.precomputedAt}`].filter(Boolean).join(' · ') || 'Source and computation dates not published'}</span>{primarySource?.limitation && <p>{primarySource.limitation}</p>}</div>{primarySource?.sourceUrl && <a href={primarySource.sourceUrl} target="_blank" rel="noreferrer" aria-label="Open source dataset"><ExternalLink size={14} /></a>}</div>
     <footer><small>No legal-access or utility-capacity conclusion is made.</small><button className="secondary-button" disabled={!parcel.centroid} onClick={() => onOpenParcel(parcel)}><LocateFixed size={15} /> Open on map</button></footer>
