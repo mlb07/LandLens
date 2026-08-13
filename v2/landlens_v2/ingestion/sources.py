@@ -121,7 +121,10 @@ def prepare_source(
         _validate_suffix(artifact.path, allowed_suffixes)
         return PreparedSource(artifact=artifact, data_path=artifact.path)
 
-    temporary_root = Path(tempfile.mkdtemp(prefix="landlens-ingest-"))
+    # macOS exposes the temporary directory through ``/var`` while resolving
+    # children to ``/private/var``. Resolve the root once so the ZIP-slip guard
+    # compares canonical paths on every platform.
+    temporary_root = Path(tempfile.mkdtemp(prefix="landlens-ingest-")).resolve()
     try:
         with ZipFile(artifact.path) as archive:
             members = [item for item in archive.infolist() if not item.is_dir()]

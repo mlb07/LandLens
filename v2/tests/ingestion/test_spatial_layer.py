@@ -388,6 +388,7 @@ async def test_sql_complete_layer_publication_can_advance_effective_date():
 
     assert layer_id == current.id
     assert current.effective_date == date(2026, 2, 1)
+    assert current.updated_at.tzinfo is not None
     assert session.flushed is True
 
 

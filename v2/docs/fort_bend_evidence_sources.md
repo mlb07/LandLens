@@ -5,6 +5,19 @@ already loaded. Each run must retain the artifact, acquisition manifest, checksu
 and reconciliation report. A source being public does not make its output a survey, delineation, or
 engineering conclusion.
 
+The shared wrong-county envelope was corrected on August 13, 2026 against the official Census
+TIGERweb Fort Bend County extent and the FBCAD 2026 certified layer extent. It is deliberately
+rounded outward and retains the configured tolerance; it remains a preflight guard rather than a
+county boundary or evidence of completeness.
+
+The 2026 certified `CamaSummary` layer has 385,212 polygon records and 385,204 unique appraisal
+identifiers. Six identifiers span multiple geometry rows (eight additional pieces) with identical
+approved attributes; LandLens dissolves those pieces into one canonical parcel and rejects any
+future duplicate whose approved attributes conflict. A full offline audit found no null, empty, or
+nonpositive-area geometry; the smallest valid mapped remnant is approximately 0.000042 acres, so
+the Fort Bend adapter retains a positive 0.000001-acre floor. This accommodates the certified
+source without weakening the existing rejection of empty and zero-area geometry.
+
 ## FEMA NFHL flood hazard and regulatory floodway
 
 FEMA's public NFHL MapServer layer 28 is an authoritative polygon feature layer with Query and
@@ -43,17 +56,16 @@ coverage review required before omitted features may be removed.
 
 ## USFWS National Wetlands Inventory
 
-The USFWS NWI program publishes the Wetlands REST service and describes the dataset as updated
-twice yearly. The service layer is polygon geometry with Query and GeoJSON support. Its current
-qualified field contract includes `Wetlands.OBJECTID`, `Wetlands.GLOBALID`, `Wetlands.ATTRIBUTE`,
-and `Wetlands.WETLAND_TYPE`.
+The USFWS NWI program publishes official state GeoPackage downloads and describes the dataset as
+updated twice yearly. The May 2026 Texas package's `TX_Wetlands` layer is polygon geometry with
+stable `NWI_ID`, `ATTRIBUTE`, and `WETLAND_TYPE` fields. Use the publisher GeoPackage for analysis
+rather than treating a REST bounding-box query as a county extract.
 
-The national layer is very large, so do not request it unbounded. Acquire a Fort Bend-clipped
-publisher download or a reproducible spatially bounded extract, preserve the publisher's mapping
-status and vintage, then load it with `usfws_nwi_fort_bend_wetlands.json`. The generic ArcGIS
-acquirer intentionally does not infer county geometry or invent completeness from a bounding box;
-an operator must use a verified county boundary/filter workflow before this adapter can emit
-complete-coverage zeroes.
+The state layer is very large, so clip `TX_Wetlands` to the exact Census TIGERweb county boundary
+for GEOID `48157`, preserve the publisher artifact checksum, mapping metadata, and vintage, then
+load the extract with `usfws_nwi_fort_bend_wetlands.json`. An operator must separately validate NWI
+mapping-status coverage before this adapter can emit complete-coverage zeroes; a successful clip
+alone does not prove that every acre has been mapped.
 
 For a reviewed local NWI extract, create the required adjacent manifest before ingestion:
 
@@ -61,11 +73,11 @@ For a reviewed local NWI extract, create the required adjacent manifest before i
 uv run landlens-assert-source \
   --adapter config/spatial_layers/usfws_nwi_fort_bend_wetlands.json \
   --adapter-type spatial \
-  --artifact /data/evidence/nwi-fort-bend.gpkg \
-  --effective-date YYYY-MM-DD \
+  --artifact /data/evidence/nwi-fort-bend.geojson \
+  --effective-date 2026-05-04 \
   --expected-feature-count EXPECTED_FEATURE_COUNT \
   --asserted-by "REVIEWER NAME" \
-  --basis "Official NWI download, layer, vintage, and Fort Bend extract reviewed on YYYY-MM-DD"
+  --basis "Official May 2026 Texas GeoPackage, TX_Wetlands layer, checksum, and Census GEOID 48157 clip reviewed on YYYY-MM-DD"
 ```
 
 This is a local operator assertion and always says `publisher_verified: false`. Do not use the

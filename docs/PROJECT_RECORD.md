@@ -2,6 +2,16 @@
 
 This is the living source of truth for what was planned, what was decided, what was implemented, and what remains. Update it whenever project scope or implementation changes.
 
+## 2026-08-13 — Free local county screener and release hardening
+
+- Replaced county-code entry with State and County-name controls; Fort Bend County is the default and users never need to know a FIPS code or API URL.
+- Added a zero-cost local PostGIS workflow, a loopback-only trusted development bridge, automatic workspace bootstrap, and an end-to-end local verifier. Production builds cannot inherit local endpoints or credentials.
+- Prepared the official FBCAD 2026 certified parcel release under a checksum-bound, independently reviewed complete-coverage contract. Identity uses the semantic property number consistently across archive and service formats; geometry parts are safely coalesced; required appraisal facts, geography, numeric ranges, and source lineage fail closed.
+- Partitioned parcel metric publication, freshness, locks, and indexes by county so one state's load or refresh does not block or invalidate another. Added O(1) county and spatial release tokens, normalized indexed dataset coverage, exact layer-artifact lineage, bounded evidence cleanup, and current-version safety checks.
+- Hardened the public data proxy to exact read-only provider operations and per-service reviewed parcel fields, including query predicates. The standalone proxy is loopback-only by default and bounds request, response, and cache sizes.
+- Updated the public Fort Bend fallback to the current free FBCAD service and removed unaudited easement pseudo-adapters that could imply a false negative.
+- Verification: 42 frontend files / 383 tests, 347 V2 tests plus five real PostGIS checks, two Chromium flows, ESLint, Ruff, architecture policy, generated provider policy, production build, migration runtime, and production-dependency audit all pass.
+
 ## Product statement
 
 LandLens is a lightweight, browser-based US land intelligence website. A user chooses a state, searches for a location or clicks its map, adds information they know about the land, and receives a transparent preliminary development feasibility score from 0–100.

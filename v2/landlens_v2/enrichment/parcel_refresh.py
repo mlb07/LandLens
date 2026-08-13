@@ -8,7 +8,6 @@ from datetime import UTC, datetime
 
 from sqlalchemy import (
     Numeric,
-    String,
     and_,
     case,
     cast,
@@ -28,20 +27,26 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from landlens_v2.db.advisory_lock import (
     acquire_analysis_layer_lock,
     acquire_parcel_inventory_lock,
+    acquire_parcel_refresh_lock,
 )
 from landlens_v2.db.models import (
     Evidence,
     MetricDefinition,
     Parcel,
+    ParcelInventoryRevision,
     ParcelMetric,
     ParcelMetricContribution,
     ParcelMetricRefreshJob,
+    ParcelRelationship,
     ParcelSnapshot,
+    SiteMetric,
     SourceArtifact,
     SourceDataset,
+    SourceDatasetCoverageScope,
     SourceRecord,
     SpatialFeature,
     SpatialLayer,
+    SpatialLayerArtifact,
 )
 from landlens_v2.db.session import get_session_factory
 from landlens_v2.enrichment.calculations import (
@@ -55,60 +60,131 @@ from landlens_v2.enrichment.layer_contracts import (
 from landlens_v2.enrichment.metric_definitions import validate_metric_definition_contract
 
 REFRESH_VERSION = "parcel-screen-v2.1"
-REFRESH_CODE_VERSION = "landlens-v2-parcel-refresh-2026-08-12.2"
+REFRESH_CODE_VERSION = "landlens-v2-parcel-refresh-2026-08-13.4"
 PARCEL_METRIC_METHODOLOGY = "Set-based PostGIS intersection against configured spatial layer."
 
 
-def parcel_inventory_statement():
-    """Compact deterministic binding for the active canonical parcel snapshot inventory."""
-    payload = func.concat_ws(
-        "|",
-        cast(Parcel.id, String),
-        cast(Parcel.current_snapshot_id, String),
-        Parcel.state_code,
-        Parcel.county_fips,
-        cast(Parcel.updated_at, String),
-        cast(ParcelSnapshot.updated_at, String),
-        cast(ParcelSnapshot.effective_date, String),
-        cast(ParcelSnapshot.source_record_id, String),
+def _normalized_scope(state_code: str, county_fips: str) -> tuple[str, str]:
+    state = state_code.strip().upper()
+    county = county_fips.strip()
+    if len(state) != 2 or not state.isalpha():
+        raise ValueError("state_code must contain exactly two letters")
+    if len(county) != 5 or not county.isdigit():
+        raise ValueError("county_fips must contain exactly five digits")
+    return state, county
+
+
+def _parcel_scope_condition(state_code: str, county_fips: str):
+    state, county = _normalized_scope(state_code, county_fips)
+    return and_(Parcel.state_code == state, Parcel.county_fips == county)
+
+
+def _coverage_values(coverage: dict, plural: str, singular: str) -> list[str]:
+    values = coverage.get(plural)
+    if values is None:
+        value = coverage.get(singular)
+        values = [value] if value else []
+    if isinstance(values, str):
+        values = [values]
+    return [str(value) for value in values or []]
+
+
+def coverage_includes_scope(coverage: dict, state_code: str, county_fips: str) -> bool:
+    """Whether a dataset's declared coverage can contribute to one county refresh."""
+    state, county = _normalized_scope(state_code, county_fips)
+    states = [value.upper() for value in _coverage_values(coverage, "state_codes", "state")]
+    if not states:
+        states = [value.upper() for value in _coverage_values(coverage, "states", "state_code")]
+    counties = _coverage_values(coverage, "county_fips", "county_fips")
+    if not counties:
+        counties = _coverage_values(coverage, "counties", "county")
+    return (not states or state in states) and (not counties or county in counties)
+
+
+def layers_for_scope(
+    layers: list[tuple[SpatialLayer, SourceDataset]], state_code: str, county_fips: str
+) -> list[tuple[SpatialLayer, SourceDataset]]:
+    return [
+        (layer, dataset)
+        for layer, dataset in layers
+        if coverage_includes_scope(dataset.coverage or {}, state_code, county_fips)
+    ]
+
+
+def active_layers_for_scope_statement(state_code: str, county_fips: str):
+    """Select only active, unexpired layers that can contribute to one county."""
+
+    state, county = _normalized_scope(state_code, county_fips)
+    scope_match = or_(
+        and_(
+            SourceDatasetCoverageScope.state_code == state,
+            SourceDatasetCoverageScope.county_fips == county,
+        ),
+        and_(
+            SourceDatasetCoverageScope.state_code == state,
+            SourceDatasetCoverageScope.county_fips.is_(None),
+        ),
+        and_(
+            SourceDatasetCoverageScope.state_code.is_(None),
+            SourceDatasetCoverageScope.county_fips == county,
+        ),
+        and_(
+            SourceDatasetCoverageScope.state_code.is_(None),
+            SourceDatasetCoverageScope.county_fips.is_(None),
+        ),
     )
     return (
-        select(
-            func.count().label("parcel_count"),
-            func.max(Parcel.updated_at).label("parcel_revision"),
-            func.max(ParcelSnapshot.updated_at).label("snapshot_revision"),
-            func.sum(func.hashtextextended(payload, 0)).label("inventory_hash_a"),
-            func.sum(func.hashtextextended(payload, 1)).label("inventory_hash_b"),
+        select(SpatialLayer, SourceDataset)
+        .join(SourceDataset, SpatialLayer.dataset_id == SourceDataset.id)
+        .join(
+            SourceDatasetCoverageScope,
+            SourceDatasetCoverageScope.dataset_id == SourceDataset.id,
         )
-        .select_from(Parcel)
-        .join(ParcelSnapshot, Parcel.current_snapshot_id == ParcelSnapshot.id)
-        .where(Parcel.status == "active")
+        .where(
+            SpatialLayer.active.is_(True),
+            SourceDataset.active.is_(True),
+            or_(SpatialLayer.expires_at.is_(None), SpatialLayer.expires_at >= func.now()),
+            scope_match,
+        )
+        .order_by(SpatialLayer.key)
+    )
+
+
+def _layer_inventory_condition(layer: SpatialLayer, scope_extent):
+    """Return the release inventory needed for truthful metric evidence."""
+    if (
+        normalized_aggregation(layer.configuration) in {"distance_miles", "nearest_distance"}
+        or layer.configuration.get("coverage_complete") is True
+    ):
+        return true()
+    return SpatialFeature.geometry.op("&&")(scope_extent)
+
+
+def parcel_inventory_statement(state_code: str, county_fips: str):
+    """O(1) county release token advanced by successful canonical publication."""
+    state, county = _normalized_scope(state_code, county_fips)
+    return select(
+        ParcelInventoryRevision.revision,
+        ParcelInventoryRevision.last_ingestion_job_id,
+        ParcelInventoryRevision.published_at,
+    ).where(
+        ParcelInventoryRevision.state_code == state,
+        ParcelInventoryRevision.county_fips == county,
     )
 
 
 async def parcel_refresh_manifest(
-    session: AsyncSession, layers: list[tuple[SpatialLayer, SourceDataset]]
+    session: AsyncSession,
+    layers: list[tuple[SpatialLayer, SourceDataset]],
+    state_code: str,
+    county_fips: str,
 ) -> dict:
-    inventory = (await session.execute(parcel_inventory_statement())).one()
+    state_code, county_fips = _normalized_scope(state_code, county_fips)
+    inventory = (
+        await session.execute(parcel_inventory_statement(state_code, county_fips))
+    ).one_or_none()
     values = []
     for layer, dataset in layers:
-        artifacts = (
-            await session.execute(
-                select(SourceArtifact.id, SourceArtifact.checksum_sha256)
-                .join(SourceRecord, SourceRecord.artifact_id == SourceArtifact.id)
-                .join(SpatialFeature, SpatialFeature.source_record_id == SourceRecord.id)
-                .where(SpatialFeature.layer_id == layer.id)
-                .distinct()
-                .order_by(SourceArtifact.id)
-            )
-        ).all()
-        feature_count, feature_revision = (
-            await session.execute(
-                select(func.count(), func.max(SpatialFeature.updated_at)).where(
-                    SpatialFeature.layer_id == layer.id
-                )
-            )
-        ).one()
         values.append(
             {
                 "layer_key": layer.key,
@@ -123,26 +199,26 @@ async def parcel_refresh_manifest(
                 "dataset_active": dataset.active,
                 "coverage": dataset.coverage,
                 "limitations": dataset.limitations,
-                "artifacts": [
-                    {"id": str(artifact_id), "checksum_sha256": checksum}
-                    for artifact_id, checksum in artifacts
-                ],
-                "feature_count": feature_count,
-                "feature_revision": feature_revision.isoformat() if feature_revision else None,
+                # Spatial ingestion advances updated_at in the same transaction
+                # as every feature publication. This O(1) revision replaces a
+                # request-time full feature/artifact rehash, which is not viable
+                # for national nearest-distance layers.
+                "publication_revision": layer.updated_at.isoformat() if layer.updated_at else None,
             }
         )
     return {
         "code_version": REFRESH_CODE_VERSION,
+        "scope": {"state_code": state_code, "county_fips": county_fips},
         "parcel_inventory": {
-            "parcel_count": int(inventory.parcel_count or 0),
-            "parcel_revision": inventory.parcel_revision.isoformat()
-            if inventory.parcel_revision
-            else None,
-            "snapshot_revision": inventory.snapshot_revision.isoformat()
-            if inventory.snapshot_revision
-            else None,
-            "inventory_hash_a": str(inventory.inventory_hash_a or 0),
-            "inventory_hash_b": str(inventory.inventory_hash_b or 0),
+            "release_revision": int(inventory.revision) if inventory else 0,
+            "last_ingestion_job_id": (
+                str(inventory.last_ingestion_job_id)
+                if inventory and inventory.last_ingestion_job_id
+                else None
+            ),
+            "published_at": (
+                inventory.published_at.isoformat() if inventory and inventory.published_at else None
+            ),
         },
         "layers": values,
     }
@@ -162,6 +238,9 @@ def constraint_metric_rows_statement(
     coverage: dict | None = None,
     coverage_complete: bool = False,
     evidence_id=None,
+    *,
+    state_code: str,
+    county_fips: str,
 ):
     intersection = func.ST_UnaryUnion(
         func.ST_Collect(func.ST_Intersection(ParcelSnapshot.geometry, SpatialFeature.geometry))
@@ -185,7 +264,11 @@ def constraint_metric_rows_statement(
         )
         .select_from(Parcel)
         .join(ParcelSnapshot, Parcel.current_snapshot_id == ParcelSnapshot.id)
-        .where(Parcel.status == "active", _parcel_coverage_condition(coverage or {}))
+        .where(
+            Parcel.status == "active",
+            _parcel_scope_condition(state_code, county_fips),
+            _parcel_coverage_condition(coverage or {}),
+        )
     )
     feature_join = and_(
         SpatialFeature.layer_id == layer_id,
@@ -224,6 +307,9 @@ def nearest_metric_rows_statement(
     coverage: dict | None = None,
     evidence_id=None,
     unit: str = "miles",
+    *,
+    state_code: str,
+    county_fips: str,
 ):
     parcel_geography = func.cast(ParcelSnapshot.centroid, Geography(srid=4326))
     feature_geography = func.cast(SpatialFeature.geometry, Geography(srid=4326))
@@ -262,6 +348,7 @@ def nearest_metric_rows_statement(
         .join(nearest, true())
         .where(
             Parcel.status == "active",
+            _parcel_scope_condition(state_code, county_fips),
             ParcelSnapshot.centroid.is_not(None),
             _parcel_coverage_condition(coverage or {}),
         )
@@ -274,6 +361,9 @@ def metric_contribution_rows_statement(
     version: str,
     aggregation: str,
     value_field: str | None = None,
+    *,
+    state_code: str,
+    county_fips: str,
 ):
     """Return the bounded source records that actually produced each materialized value."""
     metric_base = (
@@ -283,9 +373,11 @@ def metric_contribution_rows_statement(
             ParcelSnapshot.centroid.label("parcel_centroid"),
         )
         .join(ParcelSnapshot, ParcelMetric.parcel_snapshot_id == ParcelSnapshot.id)
+        .join(Parcel, ParcelSnapshot.parcel_id == Parcel.id)
         .where(
             ParcelMetric.metric_definition_id == metric_definition_id,
             ParcelMetric.calculation_version == version,
+            _parcel_scope_condition(state_code, county_fips),
         )
         .subquery("materialized_metric")
     )
@@ -399,6 +491,9 @@ def derived_metric_contribution_rows_statement(
     layer_ids: list,
     metric_definition_id,
     version: str,
+    *,
+    state_code: str,
+    county_fips: str,
 ):
     """Bound actual intersecting records behind a union-derived parcel metric."""
     metric_base = (
@@ -407,9 +502,11 @@ def derived_metric_contribution_rows_statement(
             ParcelSnapshot.geometry.label("parcel_geometry"),
         )
         .join(ParcelSnapshot, ParcelMetric.parcel_snapshot_id == ParcelSnapshot.id)
+        .join(Parcel, ParcelSnapshot.parcel_id == Parcel.id)
         .where(
             ParcelMetric.metric_definition_id == metric_definition_id,
             ParcelMetric.calculation_version == version,
+            _parcel_scope_condition(state_code, county_fips),
         )
         .subquery("derived_materialized_metric")
     )
@@ -448,35 +545,46 @@ def derived_metric_contribution_rows_statement(
 from geoalchemy2 import Geography  # noqa: E402
 
 
-async def refresh_parcel_metrics(session: AsyncSession, version: str = REFRESH_VERSION) -> int:
+async def refresh_parcel_metrics(
+    session: AsyncSession,
+    version: str = REFRESH_VERSION,
+    *,
+    state_code: str,
+    county_fips: str,
+) -> int:
     """Set-based, repeatable refresh for explicitly configured active spatial layers."""
+    state_code, county_fips = _normalized_scope(state_code, county_fips)
     await acquire_analysis_layer_lock(session, shared=True)
     # Block release writers before fingerprinting the cross-dataset parcel
     # inventory. Table locks remain a defense for legacy/non-contract writers.
-    await acquire_parcel_inventory_lock(session, shared=True)
+    await acquire_parcel_inventory_lock(
+        session,
+        state_code=state_code,
+        county_fips=county_fips,
+        shared=True,
+    )
+    await acquire_parcel_refresh_lock(
+        session,
+        calculation_version=version,
+        state_code=state_code,
+        county_fips=county_fips,
+    )
     await session.execute(text("LOCK TABLE parcel, parcel_snapshot IN SHARE MODE"))
     # Centroid derivation is a canonical-data normalization step. Perform it
     # under the parcel-inventory barrier before capturing the input manifest so
     # the ORM's updated_at trigger cannot make this refresh invalidate itself.
-    await _backfill_current_snapshot_centroids(session)
+    await _backfill_current_snapshot_centroids(session, state_code, county_fips)
     layers = (
-        await session.execute(
-            select(SpatialLayer, SourceDataset)
-            .join(SourceDataset, SpatialLayer.dataset_id == SourceDataset.id)
-            .where(
-                SpatialLayer.active.is_(True),
-                SourceDataset.active.is_(True),
-                or_(SpatialLayer.expires_at.is_(None), SpatialLayer.expires_at >= func.now()),
-            )
-            .order_by(SpatialLayer.key)
-        )
+        await session.execute(active_layers_for_scope_statement(state_code, county_fips))
     ).all()
     layer_keys = [layer.key for layer, _ in layers]
     job_started_at = datetime.now(UTC)
-    input_manifest = await parcel_refresh_manifest(session, layers)
+    input_manifest = await parcel_refresh_manifest(session, layers, state_code, county_fips)
     input_fingerprint = parcel_refresh_fingerprint(input_manifest)
     job = ParcelMetricRefreshJob(
         calculation_version=version,
+        state_code=state_code,
+        county_fips=county_fips,
         status="running",
         started_at=job_started_at,
         layer_keys=layer_keys,
@@ -486,8 +594,10 @@ async def refresh_parcel_metrics(session: AsyncSession, version: str = REFRESH_V
     session.add(job)
     await session.flush()
     try:
-        count = await _execute_refresh(session, layers, version)
-        final_manifest = await parcel_refresh_manifest(session, layers)
+        count = await _execute_refresh(
+            session, layers, version, state_code=state_code, county_fips=county_fips
+        )
+        final_manifest = await parcel_refresh_manifest(session, layers, state_code, county_fips)
         if parcel_refresh_fingerprint(final_manifest) != input_fingerprint:
             raise RuntimeError("Spatial inputs changed during parcel metric refresh; retry")
     except Exception as exc:
@@ -495,6 +605,8 @@ async def refresh_parcel_metrics(session: AsyncSession, version: str = REFRESH_V
         session.add(
             ParcelMetricRefreshJob(
                 calculation_version=version,
+                state_code=state_code,
+                county_fips=county_fips,
                 status="failed",
                 started_at=job_started_at,
                 finished_at=datetime.now(UTC),
@@ -513,12 +625,18 @@ async def refresh_parcel_metrics(session: AsyncSession, version: str = REFRESH_V
     return count
 
 
-async def _backfill_current_snapshot_centroids(session: AsyncSession) -> None:
+async def _backfill_current_snapshot_centroids(
+    session: AsyncSession, state_code: str, county_fips: str
+) -> None:
     await session.execute(
         update(ParcelSnapshot)
         .where(
             ParcelSnapshot.centroid.is_(None),
-            ParcelSnapshot.id.in_(select(Parcel.current_snapshot_id)),
+            ParcelSnapshot.id.in_(
+                select(Parcel.current_snapshot_id).where(
+                    _parcel_scope_condition(state_code, county_fips)
+                )
+            ),
         )
         .values(centroid=func.ST_PointOnSurface(ParcelSnapshot.geometry))
     )
@@ -528,11 +646,25 @@ async def _execute_refresh(
     session: AsyncSession,
     layers: list[tuple[SpatialLayer, SourceDataset]],
     version: str,
+    *,
+    state_code: str,
+    county_fips: str,
 ) -> int:
     _validate_layer_metric_contracts(layers)
+    await _ensure_refresh_definitions(session, layers, version)
     # The refresh is one transaction: remove the prior materialization for this
     # version, then rebuild it. A failed rebuild rolls this deletion back too.
-    await session.execute(delete(ParcelMetric).where(ParcelMetric.calculation_version == version))
+    scoped_snapshots = (
+        select(ParcelSnapshot.id)
+        .join(Parcel, ParcelSnapshot.parcel_id == Parcel.id)
+        .where(_parcel_scope_condition(state_code, county_fips))
+    )
+    await session.execute(
+        delete(ParcelMetric).where(
+            ParcelMetric.calculation_version == version,
+            ParcelMetric.parcel_snapshot_id.in_(scoped_snapshots),
+        )
+    )
     count = 0
     evidence_by_layer: dict[str, Evidence] = {}
     for layer, dataset in layers:
@@ -540,13 +672,24 @@ async def _execute_refresh(
             layer.configuration, layer.metric_key, is_constraint=bool(layer.is_constraint)
         )
         definition = await _definition(session, layer.metric_key, layer.name, version, unit)
-        evidence = await _layer_metric_evidence(session, layer, dataset, definition, version)
+        evidence = await _layer_metric_evidence(
+            session, layer, dataset, definition, version, state_code, county_fips
+        )
         evidence_by_layer[layer.key] = evidence
         if layer.category != "constraint":
             await _refresh_context_layer(
-                session, layer, dataset.coverage, definition, version, evidence.id
+                session,
+                layer,
+                dataset.coverage,
+                definition,
+                version,
+                evidence.id,
+                state_code,
+                county_fips,
             )
-            await _refresh_metric_contributions(session, layer, definition, version)
+            await _refresh_metric_contributions(
+                session, layer, definition, version, state_code, county_fips
+            )
             continue
         rows = constraint_metric_rows_statement(
             layer.id,
@@ -556,6 +699,8 @@ async def _execute_refresh(
             dataset.coverage,
             layer.configuration.get("coverage_complete") is True,
             evidence.id,
+            state_code=state_code,
+            county_fips=county_fips,
         )
         statement = insert(ParcelMetric).from_select(
             [
@@ -581,9 +726,57 @@ async def _execute_refresh(
         )
         result = await session.execute(statement)
         count += result.rowcount or 0
-        await _refresh_metric_contributions(session, layer, definition, version)
-    await _refresh_derived_metrics(session, layers, version, evidence_by_layer)
+        await _refresh_metric_contributions(
+            session, layer, definition, version, state_code, county_fips
+        )
+    await _refresh_derived_metrics(
+        session, layers, version, evidence_by_layer, state_code, county_fips
+    )
+    await _delete_unreferenced_refresh_evidence(
+        session,
+        version=version,
+        state_code=state_code,
+        county_fips=county_fips,
+        protected_evidence_ids={evidence.id for evidence in evidence_by_layer.values()},
+    )
     return count
+
+
+async def _delete_unreferenced_refresh_evidence(
+    session: AsyncSession,
+    *,
+    version: str,
+    state_code: str,
+    county_fips: str,
+    protected_evidence_ids: set | None = None,
+) -> None:
+    """Delete orphaned shared refresh evidence with a bounded SQL statement.
+
+    Per-parcel proxy evidence is replaced set-wise by its own refresh step.
+    Shared layer/derived evidence is the only evidence with subject_type
+    ``metric``; selecting it by its persisted scope also catches fresh evidence
+    that produced zero metric rows without expanding hundreds of thousands of
+    UUID bind parameters in Python.
+    """
+
+    statement = delete(Evidence).where(
+        Evidence.subject_type == "metric",
+        Evidence.details["calculation_version"].astext == version,
+        Evidence.details["scope"]["state_code"].astext == state_code,
+        Evidence.details["scope"]["county_fips"].astext == county_fips,
+        ~select(ParcelMetric.id).where(ParcelMetric.evidence_id == Evidence.id).exists(),
+        ~select(SiteMetric.id).where(SiteMetric.evidence_id == Evidence.id).exists(),
+        ~select(ParcelRelationship.predecessor_parcel_id)
+        .where(ParcelRelationship.evidence_id == Evidence.id)
+        .exists(),
+    )
+    # Current layer evidence can be referenced by a surviving derived
+    # evidence trace in JSON (details.inputs[].evidence_id) even when a layer
+    # produced no ParcelMetric row. Preserve this small, bounded per-layer set;
+    # the next refresh can remove it after replacement.
+    if protected_evidence_ids:
+        statement = statement.where(Evidence.id.not_in(protected_evidence_ids))
+    await session.execute(statement)
 
 
 async def _layer_metric_evidence(
@@ -592,14 +785,19 @@ async def _layer_metric_evidence(
     dataset: SourceDataset,
     definition: MetricDefinition,
     version: str,
+    state_code: str,
+    county_fips: str,
 ) -> Evidence:
+    # Release-level evidence is independent of whether a feature intersects
+    # this county. Query the dataset artifact inventory directly rather than
+    # collecting hundreds of thousands of parcel geometries and scanning the
+    # whole feature table. This also gives complete-coverage zero values a
+    # truthful checksum even when no feature contributes.
     artifacts = list(
         await session.scalars(
             select(SourceArtifact)
-            .join(SourceRecord, SourceRecord.artifact_id == SourceArtifact.id)
-            .join(SpatialFeature, SpatialFeature.source_record_id == SourceRecord.id)
-            .where(SpatialFeature.layer_id == layer.id)
-            .distinct()
+            .join(SpatialLayerArtifact, SpatialLayerArtifact.artifact_id == SourceArtifact.id)
+            .where(SpatialLayerArtifact.layer_id == layer.id)
             .order_by(SourceArtifact.effective_date.desc().nulls_last(), SourceArtifact.id)
             .limit(100)
         )
@@ -629,6 +827,7 @@ async def _layer_metric_evidence(
         details={
             "method": normalized_aggregation(layer.configuration),
             "calculation_version": version,
+            "scope": {"state_code": state_code, "county_fips": county_fips},
             "layer_key": layer.key,
             "dataset_key": dataset.key,
             "source": dataset.name,
@@ -650,6 +849,8 @@ async def _refresh_metric_contributions(
     layer: SpatialLayer,
     definition: MetricDefinition,
     version: str,
+    state_code: str,
+    county_fips: str,
 ) -> None:
     rows = metric_contribution_rows_statement(
         layer.id,
@@ -657,6 +858,8 @@ async def _refresh_metric_contributions(
         version,
         normalized_aggregation(layer.configuration),
         layer.configuration.get("value_field"),
+        state_code=state_code,
+        county_fips=county_fips,
     )
     await session.execute(
         insert(ParcelMetricContribution).from_select(
@@ -678,6 +881,8 @@ async def _derived_metric_evidence(
     evidence_by_layer: dict[str, Evidence],
     version: str,
     method: str,
+    state_code: str,
+    county_fips: str,
 ) -> Evidence:
     artifact_checksums = sorted(
         {
@@ -696,6 +901,7 @@ async def _derived_metric_evidence(
         details={
             "method": method,
             "calculation_version": version,
+            "scope": {"state_code": state_code, "county_fips": county_fips},
             "inputs": [
                 {
                     "layer_key": layer.key,
@@ -721,6 +927,21 @@ async def _derived_metric_evidence(
 async def _definition(
     session: AsyncSession, key: str, label: str, version: str, unit: str | None = "acres"
 ) -> MetricDefinition:
+    # County refreshes may introduce the same immutable version concurrently.
+    # Let PostgreSQL serialize the unique key and create-or-reuse atomically.
+    await session.execute(
+        insert(MetricDefinition)
+        .values(
+            key=key,
+            label=label,
+            unit=unit,
+            subject_level="parcel",
+            methodology=PARCEL_METRIC_METHODOLOGY,
+            version=version,
+            active=True,
+        )
+        .on_conflict_do_nothing(index_elements=["key", "version"])
+    )
     value = await session.scalar(
         select(MetricDefinition).where(
             MetricDefinition.key == key,
@@ -739,26 +960,43 @@ async def _definition(
     if value is not None and value.subject_level == "site":
         value.subject_level = "both"
     if value is None:
-        await session.execute(
-            update(MetricDefinition)
-            .where(
-                MetricDefinition.key == key,
-                MetricDefinition.subject_level.in_(("parcel", "both")),
-            )
-            .values(active=False)
-        )
-        value = MetricDefinition(
-            key=key,
-            label=label,
-            unit=unit,
-            subject_level="parcel",
-            methodology=PARCEL_METRIC_METHODOLOGY,
-            version=version,
-            active=True,
-        )
-        session.add(value)
-        await session.flush()
+        raise RuntimeError("metric definition create-or-reuse did not return a row")
     return value
+
+
+async def _ensure_refresh_definitions(
+    session: AsyncSession,
+    layers: list[tuple[SpatialLayer, SourceDataset]],
+    version: str,
+) -> None:
+    """Acquire shared definition rows in one deterministic global order.
+
+    County refreshes use different scope locks and may begin a new version in
+    parallel. Pre-creating every definition in metric-key order prevents two
+    transactions with county-specific layer ordering from deadlocking on the
+    shared ``(key, version)`` unique rows.
+    """
+
+    specs: dict[str, tuple[str, str | None]] = {}
+    for layer, _dataset in layers:
+        specs[layer.metric_key] = (
+            layer.name,
+            metric_output_unit(
+                layer.configuration, layer.metric_key, is_constraint=bool(layer.is_constraint)
+            ),
+        )
+    if any(
+        layer.is_constraint and layer.configuration.get("coverage_complete") is True
+        for layer, _ in layers
+    ):
+        specs["mapped_unconstrained_acres"] = ("Mapped unconstrained acres", "acres")
+        specs["unique_constraint_percent"] = ("Unique mapped constraint percent", "percent")
+    if any(layer.expected_for_residential for layer, _ in layers):
+        specs["data_completeness"] = ("Evidence completeness", "ratio")
+    specs["likely_unimproved_proxy"] = ("Likely unimproved proxy", "boolean")
+    for key in sorted(specs):
+        label, unit = specs[key]
+        await _definition(session, key, label, version, unit)
 
 
 async def _refresh_derived_metrics(
@@ -766,6 +1004,8 @@ async def _refresh_derived_metrics(
     layers: list[tuple[SpatialLayer, SourceDataset]],
     version: str,
     evidence_by_layer: dict[str, Evidence],
+    state_code: str,
+    county_fips: str,
 ) -> None:
     """Populate bounded screening metrics without treating absent layers as zero."""
     all_constraint_layers = [item for item in layers if item[0].is_constraint]
@@ -797,6 +1037,8 @@ async def _refresh_derived_metrics(
             evidence_by_layer,
             version,
             "PostGIS unary union of applicable complete constraint intersections",
+            state_code,
+            county_fips,
         )
         unconstrained_evidence = await _derived_metric_evidence(
             session,
@@ -805,6 +1047,8 @@ async def _refresh_derived_metrics(
             evidence_by_layer,
             version,
             "Gross GIS acres minus unique mapped constraint union acres",
+            state_code,
+            county_fips,
         )
         unique_geom = func.ST_UnaryUnion(
             func.ST_Collect(func.ST_Intersection(ParcelSnapshot.geometry, SpatialFeature.geometry))
@@ -838,6 +1082,7 @@ async def _refresh_derived_metrics(
             )
             .where(
                 Parcel.status == "active",
+                _parcel_scope_condition(state_code, county_fips),
                 or_(
                     *[
                         _parcel_coverage_condition(dataset.coverage)
@@ -909,11 +1154,15 @@ async def _refresh_derived_metrics(
                         [layer.id for layer, _ in constraint_layers],
                         definition.id,
                         version,
+                        state_code=state_code,
+                        county_fips=county_fips,
                     ),
                 )
             )
-    await _refresh_completeness(session, layers, version, evidence_by_layer)
-    await _refresh_unimproved_proxy(session, version)
+    await _refresh_completeness(
+        session, layers, version, evidence_by_layer, state_code, county_fips
+    )
+    await _refresh_unimproved_proxy(session, version, state_code, county_fips)
 
 
 async def _refresh_context_layer(
@@ -923,6 +1172,8 @@ async def _refresh_context_layer(
     definition: MetricDefinition,
     version: str,
     evidence_id,
+    state_code: str,
+    county_fips: str,
 ) -> None:
     aggregation = normalized_aggregation(layer.configuration)
     value_field = layer.configuration.get("value_field")
@@ -935,6 +1186,8 @@ async def _refresh_context_layer(
             coverage,
             layer.configuration.get("coverage_complete") is True,
             evidence_id,
+            state_code=state_code,
+            county_fips=county_fips,
         )
         value_column = "numeric_value"
     elif aggregation in {"distance_miles", "nearest_distance"}:
@@ -946,6 +1199,8 @@ async def _refresh_context_layer(
             evidence_id,
             metric_output_unit(layer.configuration, layer.metric_key, is_constraint=False)
             or "miles",
+            state_code=state_code,
+            county_fips=county_fips,
         )
         value_column = "numeric_value"
     elif aggregation in {"first_text", "value"}:
@@ -977,7 +1232,11 @@ async def _refresh_context_layer(
             )
             .select_from(Parcel)
             .join(ParcelSnapshot, Parcel.current_snapshot_id == ParcelSnapshot.id)
-            .where(Parcel.status == "active", _parcel_coverage_condition(coverage))
+            .where(
+                Parcel.status == "active",
+                _parcel_scope_condition(state_code, county_fips),
+                _parcel_coverage_condition(coverage),
+            )
         )
         if aggregation not in {"distance_miles", "nearest_distance"}:
             rows = (
@@ -1017,6 +1276,8 @@ async def _refresh_completeness(
     layers: list[tuple[SpatialLayer, SourceDataset]],
     version: str,
     evidence_by_layer: dict[str, Evidence],
+    state_code: str,
+    county_fips: str,
 ) -> None:
     expected = [item for item in layers if item[0].expected_for_residential]
     if not expected:
@@ -1031,6 +1292,8 @@ async def _refresh_completeness(
         evidence_by_layer,
         version,
         "Ratio of applicable expected layer metrics with materialized observations",
+        state_code,
+        county_fips,
     )
     applicable_terms = []
     observed_terms = []
@@ -1063,7 +1326,10 @@ async def _refresh_completeness(
         )
         .select_from(Parcel)
         .join(ParcelSnapshot, Parcel.current_snapshot_id == ParcelSnapshot.id)
-        .where(applicable_count > 0)
+        .where(
+            _parcel_scope_condition(state_code, county_fips),
+            applicable_count > 0,
+        )
     )
     statement = insert(ParcelMetric).from_select(
         [
@@ -1091,7 +1357,9 @@ async def _refresh_completeness(
     )
 
 
-async def _refresh_unimproved_proxy(session: AsyncSession, version: str) -> None:
+async def _refresh_unimproved_proxy(
+    session: AsyncSession, version: str, state_code: str, county_fips: str
+) -> None:
     definition = await _definition(
         session, "likely_unimproved_proxy", "Likely unimproved proxy", version, "boolean"
     )
@@ -1103,9 +1371,15 @@ async def _refresh_unimproved_proxy(session: AsyncSession, version: str) -> None
         ),
         else_=0,
     )
+    scoped_snapshot_ids = (
+        select(ParcelSnapshot.id)
+        .join(Parcel, ParcelSnapshot.parcel_id == Parcel.id)
+        .where(_parcel_scope_condition(state_code, county_fips))
+    )
     await session.execute(
         delete(Evidence).where(
             Evidence.subject_type == "parcel_snapshot",
+            Evidence.subject_id.in_(scoped_snapshot_ids),
             Evidence.fact_type == "likely_unimproved_proxy",
             Evidence.details["calculation_version"].astext == version,
         )
@@ -1126,6 +1400,8 @@ async def _refresh_unimproved_proxy(session: AsyncSession, version: str) -> None
                 "source_reported_improvement_value_and_building_count_proxy",
                 "calculation_version",
                 version,
+                "scope",
+                func.jsonb_build_object("state_code", state_code, "county_fips", county_fips),
                 "input_fields",
                 func.jsonb_build_array("improvement_value", "building_count"),
             ),
@@ -1133,8 +1409,9 @@ async def _refresh_unimproved_proxy(session: AsyncSession, version: str) -> None
         .select_from(Parcel)
         .join(ParcelSnapshot, Parcel.current_snapshot_id == ParcelSnapshot.id)
         .where(
+            _parcel_scope_condition(state_code, county_fips),
             (ParcelSnapshot.improvement_value.is_not(None))
-            | (ParcelSnapshot.building_count.is_not(None))
+            | (ParcelSnapshot.building_count.is_not(None)),
         )
     )
     await session.execute(
@@ -1170,11 +1447,15 @@ async def _refresh_unimproved_proxy(session: AsyncSession, version: str) -> None
                 Evidence.subject_type == "parcel_snapshot",
                 Evidence.subject_id == ParcelSnapshot.id,
                 Evidence.fact_type == "likely_unimproved_proxy",
+                Evidence.details["calculation_version"].astext == version,
+                Evidence.details["scope"]["state_code"].astext == state_code,
+                Evidence.details["scope"]["county_fips"].astext == county_fips,
             ),
         )
         .where(
+            _parcel_scope_condition(state_code, county_fips),
             (ParcelSnapshot.improvement_value.is_not(None))
-            | (ParcelSnapshot.building_count.is_not(None))
+            | (ParcelSnapshot.building_count.is_not(None)),
         )
     )
     statement = insert(ParcelMetric).from_select(
@@ -1209,9 +1490,11 @@ async def _refresh_unimproved_proxy(session: AsyncSession, version: str) -> None
             literal(1),
         )
         .join(ParcelSnapshot, ParcelMetric.parcel_snapshot_id == ParcelSnapshot.id)
+        .join(Parcel, ParcelSnapshot.parcel_id == Parcel.id)
         .where(
             ParcelMetric.metric_definition_id == definition.id,
             ParcelMetric.calculation_version == version,
+            _parcel_scope_condition(state_code, county_fips),
         )
     )
     await session.execute(
@@ -1222,14 +1505,25 @@ async def _refresh_unimproved_proxy(session: AsyncSession, version: str) -> None
     )
 
 
-async def _run(version: str) -> None:
+async def _run(version: str, state_code: str, county_fips: str) -> None:
     async with get_session_factory()() as session:
-        count = await refresh_parcel_metrics(session, version)
-    print(f"Refreshed {count} parcel-layer metric rows at {datetime.now(UTC).isoformat()}.")
+        count = await refresh_parcel_metrics(
+            session, version, state_code=state_code, county_fips=county_fips
+        )
+    print(
+        f"Refreshed {count} parcel-layer metric rows for "
+        f"{state_code.upper()}/{county_fips} at {datetime.now(UTC).isoformat()}."
+    )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Refresh precomputed V2 parcel screening metrics")
+    parser.add_argument("--version", default=REFRESH_VERSION)
+    parser.add_argument("--state-code", required=True)
+    parser.add_argument("--county-fips", required=True)
+    return parser
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Refresh precomputed V2 parcel screening metrics")
-    parser.add_argument("--version", default=REFRESH_VERSION)
-    args = parser.parse_args()
-    asyncio.run(_run(args.version))
+    args = build_parser().parse_args()
+    asyncio.run(_run(args.version, args.state_code, args.county_fips))

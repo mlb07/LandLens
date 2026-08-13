@@ -298,7 +298,9 @@ export async function screenV2Parcels(filters: V2ScreenerFilters, signal?: Abort
   if (filters.mudStatus?.trim()) params.set('mud_status', filters.mudStatus.trim())
   if (filters.ccnStatus?.trim()) params.set('ccn_status', filters.ccnStatus.trim())
   if (filters.likelyUnimproved !== undefined) params.set('likely_unimproved', String(filters.likelyUnimproved))
-  addNumber(params, 'min_completeness', filters.minCompleteness === undefined ? undefined : filters.minCompleteness / 100)
+  addNumber(params, 'min_completeness', filters.minCompleteness && filters.minCompleteness > 0
+    ? filters.minCompleteness / 100
+    : undefined)
   params.set('limit', String(filters.limit ?? 50))
   params.set('offset', String(filters.offset ?? 0))
   const response = await fetch(publicApiUrl(`/api/v2/parcels/screener?${params}`), { signal, credentials: 'same-origin' })

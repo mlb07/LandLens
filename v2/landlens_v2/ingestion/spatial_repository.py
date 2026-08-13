@@ -263,6 +263,11 @@ class SqlAlchemySpatialLayerRepository(SpatialLayerRepository):
         )
         layer.configuration = adapter.layer_configuration()
         layer.active = True
+        # This is the transactionally published content revision used by
+        # request-time screener freshness checks. Force it to advance even for
+        # same-date corrections whose other layer metadata is unchanged. A
+        # failed ingestion rolls the revision back with the feature writes.
+        layer.updated_at = datetime.now(UTC)
         await self.session.flush()
         return layer.id
 
@@ -392,9 +397,16 @@ class SqlAlchemySpatialLayerRepository(SpatialLayerRepository):
         rejected: int,
         errors: list[Mapping[str, Any]],
     ) -> None:
-        from sqlalchemy import select
+        from sqlalchemy import delete, select
+        from sqlalchemy.dialects.postgresql import insert
 
-        from landlens_v2.db.models import IngestionJob
+        from landlens_v2.db.models import (
+            IngestionJob,
+            SourceRecord,
+            SpatialFeature,
+            SpatialLayer,
+            SpatialLayerArtifact,
+        )
 
         job = await self.session.scalar(select(IngestionJob).where(IngestionJob.id == job_id))
         job.status = status
@@ -403,6 +415,29 @@ class SqlAlchemySpatialLayerRepository(SpatialLayerRepository):
         job.records_loaded = loaded
         job.records_rejected = rejected
         job.errors = [dict(value) for value in errors]
+        layer_key = (job.parameters or {}).get("layer_key")
+        if status == "succeeded" and isinstance(layer_key, str):
+            layer_id = await self.session.scalar(
+                select(SpatialLayer.id).where(SpatialLayer.key == layer_key)
+            )
+            if layer_id is not None:
+                await self.session.execute(
+                    delete(SpatialLayerArtifact).where(SpatialLayerArtifact.layer_id == layer_id)
+                )
+                current_artifacts = (
+                    select(
+                        SpatialFeature.layer_id.label("layer_id"),
+                        SourceRecord.artifact_id.label("artifact_id"),
+                    )
+                    .join(SourceRecord, SpatialFeature.source_record_id == SourceRecord.id)
+                    .where(SpatialFeature.layer_id == layer_id)
+                    .distinct()
+                )
+                await self.session.execute(
+                    insert(SpatialLayerArtifact).from_select(
+                        ["layer_id", "artifact_id"], current_artifacts
+                    )
+                )
         await self.session.commit()
 
     async def rollback(self) -> None:

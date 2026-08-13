@@ -5,7 +5,7 @@ import { getV2ApiBase, screenV2Parcels, type V2ScreenerFilters, type V2ScreenerP
 
 const DEFAULT_FILTERS: V2ScreenerFilters = {
   stateCode: 'TX', countyFips: '48157', minAcres: 50, maxAcres: 500,
-  minCompleteness: 0, limit: 50, offset: 0,
+  limit: 50, offset: 0,
 }
 
 function numeric(value: string): number | undefined {

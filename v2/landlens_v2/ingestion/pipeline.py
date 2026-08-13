@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -33,9 +34,9 @@ from .sources import (
     read_vector_features,
     validate_complete_acquisition_artifact,
 )
-from .types import IngestionCounters, NormalizedParcel, Rejection
+from .types import IngestionCounters, NormalizedParcel, Rejection, VectorFeature
 
-INGESTION_CODE_VERSION = "fort-bend-parcel-ingestion/1.0.0"
+INGESTION_CODE_VERSION = "landlens-county-parcel-ingestion/2026-08-13.3"
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,7 +102,9 @@ class IngestionPipeline:
             raise SourceContractError(
                 "complete parcel snapshots require an adapter with a strict source contract"
             )
-        validated_manifest = self._preflight_strict_geometry_source(request)
+        validated_manifest, duplicate_source_counts = self._preflight_strict_geometry_source(
+            request
+        )
         validated_attribute_manifest = self._preflight_strict_attribute_source(request)
         geometry_artifact = describe_artifact(
             request.geometry_path,
@@ -178,20 +181,25 @@ class IngestionPipeline:
                 allowed_suffixes=VECTOR_SUFFIXES,
                 member=request.geometry_member,
             ) as prepared_geometry:
-                for feature in read_vector_features(
+                features = read_vector_features(
                     prepared_geometry.data_path, layer=request.geometry_layer
+                )
+                for feature, raw_feature_count in _coalesce_duplicate_features(
+                    features,
+                    adapter=self.adapter,
+                    duplicate_source_counts=duplicate_source_counts,
                 ):
-                    counters.source_features += 1
+                    counters.source_features += raw_feature_count
+                    counters.duplicate_source_identifiers += raw_feature_count - 1
                     source_identifier: str | None = None
                     try:
                         source_identifier, verbatim_identifier = self.adapter.source_identifier(
                             feature.properties
                         )
                         if source_identifier in seen_source_ids:
-                            counters.duplicate_source_identifiers += 1
                             raise ParcelRejectionError(
                                 "duplicate_source_identifier",
-                                "source identifier occurs more than once in geometry input",
+                                "source identifier remains duplicated after geometry coalescing",
                             )
                         properties = dict(feature.properties)
                         attribute_contributed_fields: tuple[str, ...] = ()
@@ -201,9 +209,21 @@ class IngestionPipeline:
                                 counters.unmatched_geometry_records += 1
                             else:
                                 counters.matched_attributes += 1
-                                properties.update(joined)
+                                # Empty cells mean "not supplied", not
+                                # "erase a fact already present in the
+                                # geometry release". This also keeps the
+                                # bundle fingerprint truthful: an attribute
+                                # artifact is included only when it supplied
+                                # a persisted canonical value.
+                                properties, supplied_attributes = _merge_attribute_corrections(
+                                    self.adapter,
+                                    properties,
+                                    joined,
+                                )
                                 attribute_contributed_fields = (
-                                    self.adapter.contributed_attribute_fields(properties, joined)
+                                    self.adapter.contributed_attribute_fields(
+                                        properties, supplied_attributes
+                                    )
                                 )
                         normalized = self._normalize_parcel(
                             sequence=feature.sequence,
@@ -235,6 +255,8 @@ class IngestionPipeline:
                                 attribute_artifact.sha256
                                 if attribute_artifact is not None and attribute_contributed_fields
                                 else None,
+                                interpretation_fingerprint=self.adapter.interpretation_fingerprint,
+                                code_version=INGESTION_CODE_VERSION,
                             ),
                             job_id=job_id,
                             effective_date=request.effective_date,
@@ -376,10 +398,10 @@ class IngestionPipeline:
 
     def _preflight_strict_geometry_source(
         self, request: IngestionRequest
-    ) -> ValidatedSourceManifest | None:
+    ) -> tuple[ValidatedSourceManifest | None, Mapping[str, int]]:
         contract = self.adapter.source_contract
         if contract is None:
-            return None
+            return None, {}
         coverage = {
             "country": "US",
             "state_codes": [self.adapter.state_code],
@@ -402,7 +424,7 @@ class IngestionPipeline:
             source_uri=request.geometry_source_uri or self.adapter.dataset.source_url,
         )
         observed = 0
-        seen_source_ids: set[str] = set()
+        source_identifier_counts: Counter[str] = Counter()
         with prepare_source(
             artifact,
             allowed_suffixes=VECTOR_SUFFIXES,
@@ -411,12 +433,7 @@ class IngestionPipeline:
             for feature in read_vector_features(prepared.data_path, layer=request.geometry_layer):
                 observed += 1
                 source_identifier, _verbatim = self.adapter.source_identifier(feature.properties)
-                if source_identifier in seen_source_ids:
-                    raise SourceContractError(
-                        f"feature {feature.sequence} duplicates source identifier "
-                        f"{source_identifier!r}"
-                    )
-                seen_source_ids.add(source_identifier)
+                source_identifier_counts[source_identifier] += 1
                 normalized = normalize_geometry(
                     feature.geometry,
                     source_crs=feature.source_crs,
@@ -430,7 +447,11 @@ class IngestionPipeline:
                     sequence=feature.sequence,
                 )
         validate_manifest_feature_count(manifest, observed)
-        return manifest
+        return manifest, {
+            source_identifier: count
+            for source_identifier, count in source_identifier_counts.items()
+            if count > 1
+        }
 
     def _preflight_strict_attribute_source(
         self, request: IngestionRequest
@@ -553,12 +574,88 @@ class RejectionThresholdExceeded(RuntimeError):
     pass
 
 
-def _source_bundle_fingerprint(geometry_checksum: str, attribute_checksum: str | None) -> str:
-    if attribute_checksum is None:
-        # This matches migration 006's legacy geometry-only backfill.
-        return geometry_checksum
+def _coalesce_duplicate_features(
+    features: Iterable[VectorFeature],
+    *,
+    adapter: CountyAdapter,
+    duplicate_source_counts: Mapping[str, int],
+) -> Iterator[tuple[VectorFeature, int]]:
+    """Dissolve publisher-split geometry rows for one appraisal identifier.
+
+    Some certified parcel shapefiles represent a single legal/appraisal parcel
+    with multiple polygon records carrying identical approved attributes. The
+    canonical store has one parcel per publisher identifier, so those pieces
+    must become one MultiPolygon rather than either duplicating identity or
+    dropping acreage. Conflicting attributes remain a hard failure.
+    """
+
+    pending: dict[str, list[VectorFeature]] = {}
+    for feature in features:
+        source_identifier, _verbatim = adapter.source_identifier(feature.properties)
+        expected_count = duplicate_source_counts.get(source_identifier, 1)
+        if expected_count == 1:
+            yield feature, 1
+            continue
+        group = pending.setdefault(source_identifier, [])
+        group.append(feature)
+        if len(group) == expected_count:
+            yield _merge_duplicate_features(group, adapter=adapter), expected_count
+            del pending[source_identifier]
+    if pending:
+        identifiers = ", ".join(sorted(pending))
+        raise SourceContractError(
+            "source identifier occurrence counts changed after preflight: " + identifiers
+        )
+
+
+def _merge_duplicate_features(
+    features: list[VectorFeature], *, adapter: CountyAdapter
+) -> VectorFeature:
+    from shapely import is_valid, make_valid, unary_union
+    from shapely.geometry import mapping, shape
+
+    first = features[0]
+    expected_properties = json_safe_mapping(adapter.safe_source_attributes(first.properties))
+    if any(
+        json_safe_mapping(adapter.safe_source_attributes(feature.properties)) != expected_properties
+        for feature in features[1:]
+    ):
+        source_identifier, _verbatim = adapter.source_identifier(first.properties)
+        raise SourceContractError(
+            f"duplicate source identifier {source_identifier!r} has conflicting approved attributes"
+        )
+    if any(feature.source_crs != first.source_crs for feature in features[1:]):
+        raise SourceContractError("duplicate source geometry records have conflicting CRS values")
+    geometries = []
+    for feature in features:
+        if feature.geometry is None:
+            raise GeometryNormalizationError("duplicate source geometry record is null")
+        geometry = shape(feature.geometry)
+        geometries.append(geometry if is_valid(geometry) else make_valid(geometry))
+    merged = unary_union(geometries)
+    return VectorFeature(
+        sequence=min(feature.sequence for feature in features),
+        properties=first.properties,
+        geometry=mapping(merged),
+        source_crs=first.source_crs,
+        source_layer=first.source_layer,
+    )
+
+
+def _source_bundle_fingerprint(
+    geometry_checksum: str,
+    attribute_checksum: str | None,
+    *,
+    interpretation_fingerprint: str,
+    code_version: str,
+) -> str:
     payload = json.dumps(
-        {"geometry": geometry_checksum, "attributes": attribute_checksum},
+        {
+            "geometry": geometry_checksum,
+            "attributes": attribute_checksum,
+            "interpretation": interpretation_fingerprint,
+            "code_version": code_version,
+        },
         sort_keys=True,
         separators=(",", ":"),
     )
@@ -570,6 +667,69 @@ def _optional_text(value: Any) -> str | None:
         return None
     text = str(value).strip()
     return text or None
+
+
+def _nonblank_attributes(values: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        str(key): value
+        for key, value in values.items()
+        if value is not None and str(value).strip() != ""
+    }
+
+
+def _merge_attribute_corrections(
+    adapter: CountyAdapter,
+    geometry_properties: Mapping[str, Any],
+    attribute_properties: Mapping[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Apply valid joined facts at the canonical-field level.
+
+    A joined release is authoritative for a fact only when one of its aliases
+    parses to a valid canonical value. The winning joined alias replaces every
+    geometry alias for that fact, so a lower-priority joined alias cannot be
+    shadowed by a higher-priority geometry alias. Blank/invalid joined values
+    preserve the geometry fact and do not enter artifact lineage.
+    """
+
+    merged = dict(geometry_properties)
+    supplied = _nonblank_attributes(attribute_properties)
+    accepted: dict[str, Any] = {}
+    for canonical_name, aliases in adapter.field_aliases.items():
+        valid_joined_aliases: dict[str, Any] = {}
+        for alias in aliases:
+            if alias not in supplied:
+                continue
+            try:
+                value = adapter.canonical_attributes({alias: supplied[alias]}).get(canonical_name)
+            except ValueError as exc:
+                if "cannot be negative" not in str(exc):
+                    raise
+                continue
+            if value is not None:
+                valid_joined_aliases[alias] = supplied[alias]
+        if not valid_joined_aliases:
+            continue
+        # Validate the joined aliases as one fact. This preserves a valid lower-
+        # priority alias when an earlier one is malformed, while rejecting two
+        # different valid values instead of silently choosing whichever appears
+        # first in configuration order.
+        candidate_value = adapter.canonical_attributes(valid_joined_aliases).get(canonical_name)
+        if candidate_value is None:
+            continue
+        winning_alias = next(
+            alias
+            for alias in aliases
+            if alias in valid_joined_aliases
+            and adapter.canonical_attributes({alias: valid_joined_aliases[alias]}).get(
+                canonical_name
+            )
+            == candidate_value
+        )
+        for existing_alias in aliases:
+            merged.pop(existing_alias, None)
+        merged[winning_alias] = valid_joined_aliases[winning_alias]
+        accepted[winning_alias] = valid_joined_aliases[winning_alias]
+    return merged, accepted
 
 
 def _error_code(exc: Exception) -> str:

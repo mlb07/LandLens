@@ -7,7 +7,13 @@ from decimal import Decimal
 import pytest
 
 from landlens_v2.ingestion.adapters import load_county_adapter
-from landlens_v2.ingestion.pipeline import IngestionPipeline, IngestionRequest
+from landlens_v2.ingestion.pipeline import (
+    INGESTION_CODE_VERSION,
+    IngestionPipeline,
+    IngestionRequest,
+    _merge_attribute_corrections,
+    _source_bundle_fingerprint,
+)
 from landlens_v2.ingestion.source_contracts import SourceContractError, build_operator_assertion
 
 from .conftest import FIXTURES, MemoryRepository
@@ -35,6 +41,80 @@ def strict_adapter(tmp_path):
     config = tmp_path / "strict-county.json"
     config.write_text(json.dumps(raw))
     return load_county_adapter(config)
+
+
+def test_bundle_identity_changes_when_interpretation_changes():
+    adapter = load_county_adapter(ADAPTER)
+    current = _source_bundle_fingerprint(
+        "a" * 64,
+        None,
+        interpretation_fingerprint=adapter.interpretation_fingerprint,
+        code_version=INGESTION_CODE_VERSION,
+    )
+    changed_parser = _source_bundle_fingerprint(
+        "a" * 64,
+        None,
+        interpretation_fingerprint="b" * 64,
+        code_version=INGESTION_CODE_VERSION,
+    )
+
+    assert current != "a" * 64
+    assert current != changed_parser
+
+
+@pytest.mark.asyncio
+async def test_strict_release_coalesces_identical_split_geometry_rows(memory_repository, tmp_path):
+    release = json.loads((FIXTURES / "fort_bend_parcels.geojson").read_text())
+    split = json.loads(json.dumps(release["features"][0]))
+    split["geometry"]["coordinates"][0] = [
+        [-95.7950, 29.5900],
+        [-95.7910, 29.5900],
+        [-95.7910, 29.5940],
+        [-95.7950, 29.5940],
+        [-95.7950, 29.5900],
+    ]
+    release["features"].append(split)
+    source = tmp_path / "split-parcel.geojson"
+    source.write_text(json.dumps(release))
+    adapter = strict_adapter(tmp_path)
+    write_complete_manifest(source, 3, adapter, date(2026, 1, 1))
+
+    report = await IngestionPipeline(adapter, memory_repository).run(
+        IngestionRequest(
+            geometry_path=source,
+            effective_date=date(2026, 1, 1),
+            complete_snapshot=True,
+            maximum_rejection_rate=Decimal("0"),
+        )
+    )
+
+    assert report.counts["source_features"] == 3
+    assert report.counts["accepted"] == 2
+    assert report.counts["duplicate_source_identifiers"] == 1
+    assert report.counts["rejected"] == 0
+
+
+@pytest.mark.asyncio
+async def test_strict_release_rejects_split_rows_with_conflicting_attributes(
+    memory_repository, tmp_path
+):
+    release = json.loads((FIXTURES / "fort_bend_parcels.geojson").read_text())
+    conflicting = json.loads(json.dumps(release["features"][0]))
+    conflicting["properties"]["TotalValue"] = "999999"
+    release["features"].append(conflicting)
+    source = tmp_path / "conflicting-split-parcel.geojson"
+    source.write_text(json.dumps(release))
+    adapter = strict_adapter(tmp_path)
+    write_complete_manifest(source, 3, adapter, date(2026, 1, 1))
+
+    with pytest.raises(SourceContractError, match="conflicting approved attributes"):
+        await IngestionPipeline(adapter, memory_repository).run(
+            IngestionRequest(
+                geometry_path=source,
+                effective_date=date(2026, 1, 1),
+                complete_snapshot=True,
+            )
+        )
 
 
 def write_complete_manifest(
@@ -247,6 +327,163 @@ async def test_changed_attribute_artifact_creates_truthful_replacement_snapshot(
         if key[0] == "0010020000001" and key[2] == latest_bundle
     )
     assert memory_repository.snapshot_values[latest_key]["market_value"] == Decimal("900000")
+
+
+@pytest.mark.asyncio
+async def test_blank_joined_attributes_never_erase_geometry_facts_or_change_bundle(
+    memory_repository, tmp_path
+):
+    pipeline = IngestionPipeline(load_county_adapter(ADAPTER), memory_repository)
+    request = IngestionRequest(
+        geometry_path=FIXTURES / "fort_bend_parcels.geojson",
+        effective_date=date(2025, 1, 1),
+    )
+    first = await pipeline.run(request)
+    blank_attributes = tmp_path / "blank-attributes.csv"
+    blank_attributes.write_text(
+        "PropertyNumber,Situs,Legal,LandSizeAC,TotalValue\n0010020000001,   ,,,\n"
+    )
+
+    second = await pipeline.run(
+        IngestionRequest(
+            geometry_path=request.geometry_path,
+            attributes_path=blank_attributes,
+            effective_date=request.effective_date,
+        )
+    )
+
+    assert first.counts["created_snapshots"] == 2
+    assert second.counts["created_snapshots"] == 0
+    assert second.counts["unchanged_snapshots"] == 2
+    matching = [
+        values
+        for (identifier, _artifact, _bundle, _effective_date), values in (
+            memory_repository.snapshot_values.items()
+        )
+        if identifier == "0010020000001"
+    ]
+    assert len(matching) == 1
+    assert matching[0]["market_value"] == Decimal("750000")
+
+
+@pytest.mark.asyncio
+async def test_invalid_joined_value_never_erases_geometry_fact_or_changes_bundle(
+    memory_repository, tmp_path
+):
+    pipeline = IngestionPipeline(load_county_adapter(ADAPTER), memory_repository)
+    geometry = FIXTURES / "fort_bend_parcels.geojson"
+    first = await pipeline.run(
+        IngestionRequest(geometry_path=geometry, effective_date=date(2025, 1, 1))
+    )
+    invalid_attributes = tmp_path / "invalid-attributes.csv"
+    invalid_attributes.write_text("PropertyNumber,TotalValue\n0010020000001,NOT_AVAILABLE\n")
+
+    second = await pipeline.run(
+        IngestionRequest(
+            geometry_path=geometry,
+            attributes_path=invalid_attributes,
+            effective_date=date(2025, 1, 1),
+        )
+    )
+
+    assert first.counts["created_snapshots"] == 2
+    assert second.counts["created_snapshots"] == 0
+    matching = [
+        values
+        for (identifier, _artifact, _bundle, _effective_date), values in (
+            memory_repository.snapshot_values.items()
+        )
+        if identifier == "0010020000001"
+    ]
+    assert len(matching) == 1
+    assert matching[0]["market_value"] == Decimal("750000")
+
+
+@pytest.mark.asyncio
+async def test_valid_lower_priority_joined_alias_replaces_all_geometry_aliases(
+    memory_repository, tmp_path
+):
+    pipeline = IngestionPipeline(load_county_adapter(ADAPTER), memory_repository)
+    geometry = FIXTURES / "fort_bend_parcels.geojson"
+    await pipeline.run(IngestionRequest(geometry_path=geometry, effective_date=date(2025, 1, 1)))
+    attributes = tmp_path / "canonical-correction.csv"
+    attributes.write_text(
+        "PropertyNumber,TotalValue,MARKET_VALUE\n0010020000001,NOT_AVAILABLE,900000\n"
+    )
+
+    corrected = await pipeline.run(
+        IngestionRequest(
+            geometry_path=geometry,
+            attributes_path=attributes,
+            effective_date=date(2025, 1, 1),
+        )
+    )
+
+    assert corrected.counts["created_snapshots"] == 1
+    attribute_id = memory_repository.artifacts[corrected.artifacts[1]["sha256"]]
+    lineage = next(
+        value
+        for value in memory_repository.source_record_lineage.values()
+        if value["attribute_artifact_id"] == attribute_id
+    )
+    assert lineage["attribute_contributed_fields"] == ("MARKET_VALUE",)
+    bundle = next(
+        fingerprint
+        for fingerprint, value in memory_repository.source_record_lineage.items()
+        if value["attribute_artifact_id"] == attribute_id
+    )
+    snapshot = next(
+        values
+        for (identifier, _artifact, fingerprint, _effective_date), values in (
+            memory_repository.snapshot_values.items()
+        )
+        if identifier == "0010020000001" and fingerprint == bundle
+    )
+    assert snapshot["market_value"] == Decimal("900000")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", ["NaN", "Infinity", "-Infinity", "-999"])
+async def test_invalid_joined_numeric_correction_preserves_geometry_fact_without_lineage(
+    memory_repository, tmp_path, invalid
+):
+    pipeline = IngestionPipeline(load_county_adapter(ADAPTER), memory_repository)
+    geometry = FIXTURES / "fort_bend_parcels.geojson"
+    first = await pipeline.run(
+        IngestionRequest(geometry_path=geometry, effective_date=date(2025, 1, 1))
+    )
+    attributes = tmp_path / "invalid-correction.csv"
+    attributes.write_text(f"PropertyNumber,TotalValue\n0010020000001,{invalid}\n")
+
+    second = await pipeline.run(
+        IngestionRequest(
+            geometry_path=geometry,
+            attributes_path=attributes,
+            effective_date=date(2025, 1, 1),
+        )
+    )
+
+    assert first.counts["created_snapshots"] == 2
+    assert second.counts["created_snapshots"] == 0
+    matching = [
+        values
+        for (identifier, _artifact, _bundle, _effective_date), values in (
+            memory_repository.snapshot_values.items()
+        )
+        if identifier == "0010020000001"
+    ]
+    assert len(matching) == 1
+    assert matching[0]["market_value"] == Decimal("750000")
+
+
+def test_conflicting_valid_joined_aliases_fail_instead_of_hiding_correction():
+    adapter = load_county_adapter(ADAPTER)
+    with pytest.raises(ValueError, match="aliases for market_value disagree"):
+        _merge_attribute_corrections(
+            adapter,
+            {"TotalValue": "750000"},
+            {"TotalValue": "900000", "MARKET_VALUE": "800000"},
+        )
 
 
 @pytest.mark.asyncio

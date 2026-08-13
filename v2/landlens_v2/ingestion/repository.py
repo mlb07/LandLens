@@ -231,7 +231,12 @@ class SqlAlchemyIngestionRepository(IngestionRepository):
     async def acquire_write_lock(self, adapter: CountyAdapter) -> None:
         from landlens_v2.db.advisory_lock import acquire_parcel_ingestion_locks
 
-        await acquire_parcel_ingestion_locks(self.session, dataset_key=adapter.dataset.key)
+        await acquire_parcel_ingestion_locks(
+            self.session,
+            dataset_key=adapter.dataset.key,
+            state_code=adapter.state_code,
+            county_fips=adapter.county_fips,
+        )
 
     async def register_dataset(self, adapter: CountyAdapter) -> UUID:
         from sqlalchemy import select

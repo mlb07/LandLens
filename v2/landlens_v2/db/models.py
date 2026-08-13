@@ -20,6 +20,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -89,6 +90,35 @@ class SourceDataset(UuidPrimaryKeyMixin, TimestampMixin, Base):
             "adapter_identity_fingerprint IS NULL "
             "OR adapter_identity_fingerprint ~ '^[0-9a-f]{64}$'",
             name="ck_source_dataset_adapter_identity_fingerprint",
+        ),
+    )
+
+
+class SourceDatasetCoverageScope(UuidPrimaryKeyMixin, Base):
+    """Normalized, indexed geography rows derived from dataset coverage JSON."""
+
+    __tablename__ = "source_dataset_coverage_scope"
+
+    dataset_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("source_dataset.id", ondelete="CASCADE"), nullable=False
+    )
+    state_code: Mapped[str | None] = mapped_column(String(2))
+    county_fips: Mapped[str | None] = mapped_column(String(5))
+    __table_args__ = (
+        CheckConstraint("state_code IS NULL OR state_code ~ '^[A-Z]{2}$'"),
+        CheckConstraint("county_fips IS NULL OR county_fips ~ '^[0-9]{5}$'"),
+        UniqueConstraint(
+            "dataset_id",
+            "state_code",
+            "county_fips",
+            name="uq_source_dataset_coverage_scope",
+            postgresql_nulls_not_distinct=True,
+        ),
+        Index(
+            "ix_source_dataset_coverage_scope_lookup",
+            "state_code",
+            "county_fips",
+            "dataset_id",
         ),
     )
 
@@ -306,6 +336,7 @@ class ParcelRelationship(UuidPrimaryKeyMixin, TimestampMixin, Base):
         ),
         CheckConstraint("confidence >= 0 AND confidence <= 1"),
         UniqueConstraint("predecessor_parcel_id", "successor_parcel_id", "relationship_type"),
+        Index("ix_parcel_relationship_evidence", "evidence_id"),
     )
 
 
@@ -430,6 +461,12 @@ class SpatialLayer(UuidPrimaryKeyMixin, TimestampMixin, Base):
             "evidence_class IN ('authoritative','confirmed','strong','context',"
             "'user_provided','unknown')"
         ),
+        Index(
+            "ix_spatial_layer_active_dataset_expiry",
+            "dataset_id",
+            "expires_at",
+            postgresql_where=text("active IS TRUE"),
+        ),
     )
 
 
@@ -448,6 +485,19 @@ class SpatialFeature(UuidPrimaryKeyMixin, TimestampMixin, Base):
     __table_args__ = (
         UniqueConstraint("layer_id", "source_key"),
         Index("ix_spatial_feature_geometry", "geometry", postgresql_using="gist"),
+    )
+
+
+class SpatialLayerArtifact(Base):
+    """Current release artifacts backing the live feature inventory of a layer."""
+
+    __tablename__ = "spatial_layer_artifact"
+
+    layer_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("spatial_layer.id", ondelete="CASCADE"), primary_key=True
+    )
+    artifact_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("source_artifact.id", ondelete="RESTRICT"), primary_key=True
     )
 
 
@@ -487,6 +537,8 @@ class ParcelMetricRefreshJob(UuidPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "parcel_metric_refresh_job"
 
     calculation_version: Mapped[str] = mapped_column(String(120), nullable=False)
+    state_code: Mapped[str | None] = mapped_column(String(2))
+    county_fips: Mapped[str | None] = mapped_column(String(5))
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="running")
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -498,6 +550,35 @@ class ParcelMetricRefreshJob(UuidPrimaryKeyMixin, TimestampMixin, Base):
     __table_args__ = (
         CheckConstraint("status IN ('running','succeeded','failed','cancelled')"),
         Index("ix_parcel_metric_refresh_version", "calculation_version", "started_at"),
+        Index(
+            "ix_parcel_metric_refresh_scope_latest",
+            "calculation_version",
+            "state_code",
+            "county_fips",
+            "status",
+            "finished_at",
+        ),
+    )
+
+
+class ParcelInventoryRevision(Base):
+    """O(1) county release token advanced by successful canonical publications."""
+
+    __tablename__ = "parcel_inventory_revision"
+
+    state_code: Mapped[str] = mapped_column(String(2), primary_key=True)
+    county_fips: Mapped[str] = mapped_column(String(5), primary_key=True)
+    revision: Mapped[int] = mapped_column(BigInteger, nullable=False, default=1)
+    last_ingestion_job_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("ingestion_job.id", ondelete="SET NULL")
+    )
+    published_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    __table_args__ = (
+        CheckConstraint("state_code ~ '^[A-Z]{2}$'"),
+        CheckConstraint("county_fips ~ '^[0-9]{5}$'"),
+        CheckConstraint("revision > 0"),
     )
 
 
@@ -571,6 +652,7 @@ class ParcelMetric(UuidPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint(
             "num_nonnulls(numeric_value, text_value, json_value, result_geometry) >= 1"
         ),
+        Index("ix_parcel_metric_evidence", "evidence_id"),
     )
 
 
@@ -614,6 +696,7 @@ class SiteMetric(UuidPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint(
             "num_nonnulls(numeric_value, text_value, json_value, result_geometry) >= 1"
         ),
+        Index("ix_site_metric_evidence", "evidence_id"),
     )
 
 

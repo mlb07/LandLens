@@ -11,6 +11,7 @@ from landlens_v2.ingestion.pipeline import IngestionPipeline, IngestionRequest
 from landlens_v2.ingestion.source_contracts import (
     SourceContractError,
     build_operator_assertion,
+    validate_feature_contract,
     validate_manifest_artifact,
     validate_source_manifest,
 )
@@ -27,6 +28,53 @@ from .test_spatial_layer import MemorySpatialRepository
 
 FEMA_SFHA = ROOT / "config" / "spatial_layers" / "fema_nfhl_fort_bend_sfha.json"
 FORT_BEND = ROOT / "config" / "county_adapters" / "fort_bend_tx.json"
+
+
+@pytest.mark.parametrize("value", [None, "", "   "])
+def test_fort_bend_certified_contract_rejects_blank_required_facts(value):
+    adapter = load_county_adapter(FORT_BEND)
+    properties = {field: "1" for field in adapter.source_contract.required_fields}
+    properties["Total_Valu"] = value
+
+    with pytest.raises(SourceContractError, match="blank required source-contract fields"):
+        validate_feature_contract(
+            adapter.source_contract,
+            properties=properties,
+            geometry_4326=None,
+            geometry_type="Polygon",
+            sequence=1,
+        )
+
+
+@pytest.mark.parametrize("value", ["NOT_AVAILABLE", "NaN", "Infinity"])
+def test_fort_bend_certified_contract_rejects_invalid_required_numeric_facts(value):
+    adapter = load_county_adapter(FORT_BEND)
+    properties = {field: "1" for field in adapter.source_contract.required_fields}
+    properties["Total_Valu"] = value
+
+    with pytest.raises(SourceContractError, match="invalid numeric source-contract fields"):
+        validate_feature_contract(
+            adapter.source_contract,
+            properties=properties,
+            geometry_4326=None,
+            geometry_type="Polygon",
+            sequence=1,
+        )
+
+
+def test_fort_bend_certified_contract_rejects_negative_required_numeric_facts():
+    adapter = load_county_adapter(FORT_BEND)
+    properties = {field: "1" for field in adapter.source_contract.required_fields}
+    properties["Land_Value"] = "-1"
+
+    with pytest.raises(SourceContractError, match="negative source-contract fields"):
+        validate_feature_contract(
+            adapter.source_contract,
+            properties=properties,
+            geometry_4326=None,
+            geometry_type="Polygon",
+            sequence=1,
+        )
 
 
 def _fema_source(path, *, sfha="T", coordinates=None):
@@ -307,6 +355,15 @@ async def test_shipped_county_contract_rejects_wrong_county_geometry_before_writ
     adapter = load_county_adapter(FORT_BEND)
     payload = json.loads((FIXTURES / "fort_bend_parcels.geojson").read_text())
     payload["features"] = payload["features"][:1]
+    payload["features"][0]["properties"].update(
+        {
+            "Property_N": "0010020000001",
+            "Land_Size1": 0.1972,
+            "Total_Valu": 208500,
+            "Land_Value": 29900,
+            "Improvemen": 178600,
+        }
+    )
     payload["features"][0]["geometry"]["coordinates"] = [
         [[-96.80, 32.70], [-96.79, 32.70], [-96.79, 32.71], [-96.80, 32.70]]
     ]
@@ -334,6 +391,78 @@ async def test_shipped_county_contract_rejects_wrong_county_geometry_before_writ
     with pytest.raises(SourceContractError, match="outside the declared 48157"):
         await IngestionPipeline(adapter, memory_repository).run(
             IngestionRequest(geometry_path=source, effective_date=date(2026, 1, 1))
+        )
+
+    assert not memory_repository.parcels
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "missing_field",
+    ["Property_N", "Land_Size1", "Total_Valu", "Land_Value", "Improvemen"],
+)
+async def test_fort_bend_certified_contract_rejects_each_missing_fact_before_writes(
+    tmp_path, memory_repository, missing_field
+):
+    adapter = load_county_adapter(FORT_BEND)
+    properties = {
+        "PropertyNumber": "5910-04-022-0700-907",
+        "Property_N": "5910-04-022-0700-907",
+        "Land_Size1": 0.1972,
+        "Total_Valu": 208500,
+        "Land_Value": 29900,
+        "Improvemen": 178600,
+    }
+    properties.pop(missing_field)
+    source = tmp_path / f"missing-{missing_field}.geojson"
+    source.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "properties": properties,
+                        "geometry": {
+                            "type": "Polygon",
+                            "coordinates": [
+                                [
+                                    [-95.79, 29.59],
+                                    [-95.78, 29.59],
+                                    [-95.78, 29.60],
+                                    [-95.79, 29.59],
+                                ]
+                            ],
+                        },
+                    }
+                ],
+            }
+        )
+    )
+    assertion = build_operator_assertion(
+        adapter_key=adapter.adapter_key,
+        adapter_version=adapter.adapter_version,
+        contract=adapter.source_contract,
+        expected_feature_count=1,
+        asserted_by="test-reviewer",
+        basis="Official certified release and Fort Bend envelope reviewed.",
+        asserted_at=datetime(2026, 7, 9, tzinfo=UTC),
+        effective_date=date(2026, 7, 9),
+    )
+    source.with_suffix(".geojson.manifest.json").write_text(
+        json.dumps(
+            {
+                "artifact": {"sha256": hashlib.sha256(source.read_bytes()).hexdigest()},
+                "landlens_source_assertion": assertion,
+            }
+        )
+    )
+
+    with pytest.raises(
+        SourceContractError, match=rf"missing source-contract fields: {missing_field}"
+    ):
+        await IngestionPipeline(adapter, memory_repository).run(
+            IngestionRequest(geometry_path=source, effective_date=date(2026, 7, 9))
         )
 
     assert not memory_repository.parcels

@@ -21,6 +21,7 @@ from landlens_v2.db.models import (
     Evidence,
     MetricDefinition,
     ParcelMetricContribution,
+    ParcelMetricRefreshJob,
     Site,
     SiteSnapshot,
     SourceArtifact,
@@ -43,19 +44,25 @@ from landlens_v2.enrichment.parcel_refresh import (
     PARCEL_METRIC_METHODOLOGY,
     _backfill_current_snapshot_centroids,
     _definition,
+    _delete_unreferenced_refresh_evidence,
     _derived_metric_evidence,
     _execute_refresh,
+    _layer_inventory_condition,
     _layer_metric_evidence,
     _refresh_context_layer,
     _refresh_unimproved_proxy,
     _validate_layer_metric_contracts,
+    active_layers_for_scope_statement,
     constraint_metric_rows_statement,
     derived_metric_contribution_rows_statement,
+    layers_for_scope,
     metric_contribution_rows_statement,
     nearest_metric_rows_statement,
     parcel_inventory_statement,
+    parcel_refresh_manifest,
     refresh_parcel_metrics,
 )
+from landlens_v2.enrichment.parcel_refresh import build_parser as parcel_refresh_parser
 
 
 def _layer(*, key: str, metric_key: str, category: str, coverage_complete: bool = True):
@@ -73,6 +80,140 @@ def _layer(*, key: str, metric_key: str, category: str, coverage_complete: bool 
     dataset = MagicMock(spec=SourceDataset)
     dataset.coverage = {"state_code": "TX", "county_fips": ["48157"]}
     return layer, dataset
+
+
+def test_refresh_layer_inventory_is_partitioned_by_declared_county_coverage() -> None:
+    fort_bend = _layer(key="fort-bend", metric_key="floodplain_percent", category="constraint")
+    harris = _layer(key="harris", metric_key="floodplain_percent", category="constraint")
+    statewide = _layer(key="statewide", metric_key="arterial_distance", category="road")
+    harris[1].coverage = {"state_codes": ["TX"], "county_fips": ["48201"]}
+    statewide[1].coverage = {"state_codes": ["TX"]}
+
+    selected = layers_for_scope([fort_bend, harris, statewide], "TX", "48157")
+
+    assert [layer.key for layer, _ in selected] == ["fort-bend", "statewide"]
+
+
+def test_refresh_cli_requires_explicit_state_and_county_scope() -> None:
+    with pytest.raises(SystemExit):
+        parcel_refresh_parser().parse_args([])
+    args = parcel_refresh_parser().parse_args(["--state-code", "TX", "--county-fips", "48157"])
+    assert (args.state_code, args.county_fips) == ("TX", "48157")
+
+
+def test_metric_row_and_contribution_sql_are_hard_scoped_to_one_county() -> None:
+    statements = [
+        constraint_metric_rows_statement(
+            uuid.uuid4(),
+            uuid.uuid4(),
+            "parcel-v1",
+            state_code="TX",
+            county_fips="48157",
+        ),
+        nearest_metric_rows_statement(
+            uuid.uuid4(),
+            uuid.uuid4(),
+            "parcel-v1",
+            state_code="TX",
+            county_fips="48157",
+        ),
+        metric_contribution_rows_statement(
+            uuid.uuid4(),
+            uuid.uuid4(),
+            "parcel-v1",
+            "overlap_percent",
+            state_code="TX",
+            county_fips="48157",
+        ),
+        derived_metric_contribution_rows_statement(
+            [uuid.uuid4()],
+            uuid.uuid4(),
+            "parcel-v1",
+            state_code="TX",
+            county_fips="48157",
+        ),
+    ]
+    for statement in statements:
+        sql = str(
+            statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True})
+        )
+        assert "parcel.state_code = 'TX'" in sql
+        assert "parcel.county_fips = '48157'" in sql
+
+
+def test_nearest_layer_inventory_is_complete_beyond_county_envelope() -> None:
+    nearest, _ = _layer(key="roads", metric_key="arterial_distance", category="road")
+    nearest.configuration["aggregation"] = "nearest_distance"
+    intersection, _ = _layer(
+        key="floodway",
+        metric_key="floodway_percent",
+        category="constraint",
+        coverage_complete=False,
+    )
+    extent = select(SpatialLayer.id).scalar_subquery()
+
+    nearest_sql = str(
+        select(SpatialLayer.id)
+        .where(_layer_inventory_condition(nearest, extent))
+        .compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True})
+    )
+    intersection_sql = str(
+        select(SpatialLayer.id)
+        .where(_layer_inventory_condition(intersection, extent))
+        .compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True})
+    )
+    assert "spatial_feature.geometry &&" not in nearest_sql
+    assert "WHERE true" in nearest_sql
+    assert "spatial_feature.geometry &&" in intersection_sql
+
+    nearest_manifest = {
+        "scope": {"state_code": "TX", "county_fips": "48157"},
+        "layers": [{"layer_key": "roads", "feature_hash_a": "before", "artifacts": []}],
+    }
+    changed_outside_envelope = {
+        **nearest_manifest,
+        "layers": [
+            {
+                "layer_key": "roads",
+                "feature_hash_a": "after",
+                "artifacts": [{"checksum_sha256": "a" * 64}],
+            }
+        ],
+    }
+    from landlens_v2.enrichment.parcel_refresh import parcel_refresh_fingerprint
+
+    assert parcel_refresh_fingerprint(nearest_manifest) != parcel_refresh_fingerprint(
+        changed_outside_envelope
+    )
+
+
+@pytest.mark.asyncio
+async def test_refresh_manifest_uses_published_layer_revision_without_feature_scan() -> None:
+    layer, dataset = _layer(key="roads", metric_key="arterial_distance", category="road")
+    layer.configuration["aggregation"] = "nearest_distance"
+    layer.updated_at = datetime(2026, 8, 13, tzinfo=UTC)
+    layer.effective_date = date(2026, 8, 1)
+    layer.expires_at = None
+    dataset.key = "roads"
+    dataset.active = True
+    dataset.coverage = {"state": "TX", "county_fips": ["48157"]}
+    dataset.limitations = "Screening only"
+    inventory = MagicMock()
+    inventory.revision = 7
+    inventory.last_ingestion_job_id = uuid.UUID("00000000-0000-0000-0000-000000000007")
+    inventory.published_at = datetime(2026, 8, 13, tzinfo=UTC)
+    result = MagicMock()
+    result.one_or_none.return_value = inventory
+    session = AsyncMock()
+    session.execute.return_value = result
+
+    manifest = await parcel_refresh_manifest(session, [(layer, dataset)], "TX", "48157")
+
+    assert session.execute.await_count == 1
+    session.scalars.assert_not_awaited()
+    assert manifest["parcel_inventory"]["release_revision"] == 7
+    assert manifest["layers"][0]["publication_revision"] == "2026-08-13T00:00:00+00:00"
+    assert "feature_count" not in manifest["layers"][0]
 
 
 @pytest.mark.asyncio
@@ -107,7 +248,13 @@ async def test_refresh_orchestration_executes_constraint_and_context_layers(
     executed.rowcount = 4
     session.execute.return_value = executed
 
-    count = await _execute_refresh(session, [constraint, context], "parcel-screen-test")
+    count = await _execute_refresh(
+        session,
+        [constraint, context],
+        "parcel-screen-test",
+        state_code="TX",
+        county_fips="48157",
+    )
 
     assert count == 4
     refresh_context.assert_awaited_once_with(
@@ -117,14 +264,25 @@ async def test_refresh_orchestration_executes_constraint_and_context_layers(
         definition,
         "parcel-screen-test",
         evidence.id,
+        "TX",
+        "48157",
     )
     refresh_derived.assert_awaited_once_with(
         session,
         [constraint, context],
         "parcel-screen-test",
         {"floodway": evidence, "roads": evidence},
+        "TX",
+        "48157",
     )
-    assert "DELETE FROM parcel_metric" in str(session.execute.await_args_list[0].args[0])
+    delete_sql = str(
+        session.execute.await_args_list[0]
+        .args[0]
+        .compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True})
+    )
+    assert "DELETE FROM parcel_metric" in delete_sql
+    assert "parcel.state_code = 'TX'" in delete_sql
+    assert "parcel.county_fips = '48157'" in delete_sql
     assert all(
         "UPDATE parcel_snapshot SET centroid" not in str(call.args[0])
         for call in session.execute.await_args_list
@@ -135,7 +293,7 @@ async def test_refresh_orchestration_executes_constraint_and_context_layers(
 async def test_centroid_backfill_statement_targets_only_current_null_centroids() -> None:
     session = AsyncMock()
 
-    await _backfill_current_snapshot_centroids(session)
+    await _backfill_current_snapshot_centroids(session, "TX", "48157")
     sql = str(
         session.execute.await_args.args[0].compile(
             dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
@@ -161,16 +319,19 @@ async def test_refresh_backfills_centroids_before_capturing_input_manifest(
         assert shared is True
         events.append("spatial_lock")
 
-    async def lock_parcels(_session, *, shared):
+    async def lock_parcels(_session, *, state_code, county_fips, shared):
         assert shared is True
+        assert (state_code, county_fips) == ("TX", "48157")
         events.append("parcel_lock")
 
-    async def backfill(_session):
+    async def backfill(_session, state_code, county_fips):
+        assert (state_code, county_fips) == ("TX", "48157")
         events.append("centroid_backfill")
 
     manifest = {"parcel_inventory": {}, "layers": []}
 
-    async def capture_manifest(_session, _layers):
+    async def capture_manifest(_session, _layers, state_code, county_fips):
+        assert (state_code, county_fips) == ("TX", "48157")
         events.append("manifest")
         return manifest
 
@@ -181,6 +342,10 @@ async def test_refresh_backfills_centroids_before_capturing_input_manifest(
     monkeypatch.setattr(
         "landlens_v2.enrichment.parcel_refresh.acquire_parcel_inventory_lock",
         lock_parcels,
+    )
+    monkeypatch.setattr(
+        "landlens_v2.enrichment.parcel_refresh.acquire_parcel_refresh_lock",
+        AsyncMock(),
     )
     monkeypatch.setattr(
         "landlens_v2.enrichment.parcel_refresh._backfill_current_snapshot_centroids",
@@ -195,7 +360,9 @@ async def test_refresh_backfills_centroids_before_capturing_input_manifest(
         AsyncMock(return_value=0),
     )
 
-    await refresh_parcel_metrics(session, "centroid-order-test")
+    await refresh_parcel_metrics(
+        session, "centroid-order-test", state_code="TX", county_fips="48157"
+    )
 
     assert events == [
         "spatial_lock",
@@ -242,6 +409,10 @@ async def test_refresh_failure_audit_uses_primitives_captured_before_rollback(
         AsyncMock(),
     )
     monkeypatch.setattr(
+        "landlens_v2.enrichment.parcel_refresh.acquire_parcel_refresh_lock",
+        AsyncMock(),
+    )
+    monkeypatch.setattr(
         "landlens_v2.enrichment.parcel_refresh._backfill_current_snapshot_centroids",
         AsyncMock(),
     )
@@ -257,7 +428,9 @@ async def test_refresh_failure_audit_uses_primitives_captured_before_rollback(
     )
 
     with pytest.raises(RuntimeError, match="original refresh failure") as raised:
-        await refresh_parcel_metrics(session, "failure-version")
+        await refresh_parcel_metrics(
+            session, "failure-version", state_code="TX", county_fips="48157"
+        )
 
     assert raised.value is original
     failed_job = session.add.call_args_list[-1].args[0]
@@ -293,6 +466,33 @@ async def test_parcel_metric_definition_rejects_unit_change_without_new_version(
 
     assert definition.unit == "miles"
     session.flush.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_new_parcel_metric_version_keeps_prior_county_version_published() -> None:
+    session = AsyncMock()
+    created = MagicMock(spec=MetricDefinition)
+    created.key = "arterial_distance"
+    created.label = "Arterial distance"
+    created.unit = "miles"
+    created.methodology = PARCEL_METRIC_METHODOLOGY
+    created.version = "parcel-screen-v2.2"
+    created.subject_level = "parcel"
+    created.active = True
+    session.scalar.return_value = created
+    await _definition(
+        session,
+        "arterial_distance",
+        "Arterial distance",
+        "parcel-screen-v2.2",
+        "miles",
+    )
+
+    sql = str(session.execute.await_args_list[0].args[0])
+    assert "INSERT INTO metric_definition" in sql
+    assert "ON CONFLICT" in sql
+    assert "DO NOTHING" in sql
+    assert created.active is True
 
 
 @pytest.mark.asyncio
@@ -693,9 +893,14 @@ def test_distance_units_are_shared_by_site_and_parcel_calculations(
     assert metric_output_unit(configuration, "arterial_distance", is_constraint=False) == unit
     assert distance_meters_divisor(unit) == divisor
     parcel_sql = str(
-        nearest_metric_rows_statement(uuid.uuid4(), uuid.uuid4(), "parcel-v1", unit=unit).compile(
-            dialect=postgresql.dialect()
-        )
+        nearest_metric_rows_statement(
+            uuid.uuid4(),
+            uuid.uuid4(),
+            "parcel-v1",
+            unit=unit,
+            state_code="TX",
+            county_fips="48157",
+        ).compile(dialect=postgresql.dialect())
     )
     site_sql = str(
         enrichment_repository.site_nearest_distance_statement(
@@ -786,12 +991,30 @@ def test_analysis_manifest_includes_profile_and_calculation_identity() -> None:
     assert RESIDENTIAL_PROFILE_DEFINITION["recommendation_gates"]
 
 
-def test_parcel_inventory_manifest_binds_current_snapshot_and_content_revision() -> None:
-    sql = str(parcel_inventory_statement().compile(dialect=postgresql.dialect()))
-    assert "parcel.current_snapshot_id = parcel_snapshot.id" in sql
-    assert "parcel_snapshot.source_record_id" in sql
-    assert "parcel_snapshot.effective_date" in sql
-    assert sql.count("sum(hashtextextended") == 2
+def test_parcel_inventory_manifest_reads_one_county_release_token() -> None:
+    sql = str(parcel_inventory_statement("TX", "48157").compile(dialect=postgresql.dialect()))
+    assert "FROM parcel_inventory_revision" in sql
+    assert "parcel_inventory_revision.state_code" in sql
+    assert "parcel_inventory_revision.county_fips" in sql
+    assert "parcel_snapshot" not in sql
+    assert "hashtextextended" not in sql
+
+
+def test_active_spatial_layers_are_filtered_by_scope_in_the_database() -> None:
+    compiled = active_layers_for_scope_statement("TX", "48157").compile(
+        dialect=postgresql.dialect()
+    )
+    sql = str(compiled)
+    assert "JOIN source_dataset_coverage_scope" in sql
+    assert "source_dataset_coverage_scope.state_code" in sql
+    assert "source_dataset_coverage_scope.county_fips" in sql
+    where_sql = sql.split("WHERE", 1)[1]
+    assert "source_dataset.coverage" not in where_sql
+    assert "jsonb" not in where_sql.lower()
+    assert "spatial_layer.active IS true" in sql
+    assert "source_dataset.active IS true" in sql
+    assert "TX" in compiled.params.values()
+    assert "48157" in compiled.params.values()
 
 
 def test_refresh_fingerprint_changes_when_current_parcel_snapshot_changes() -> None:
@@ -801,16 +1024,14 @@ def test_refresh_fingerprint_changes_when_current_parcel_snapshot_changes() -> N
         "code_version": "parcel-refresh-test",
         "layers": [],
         "parcel_inventory": {
-            "parcel_count": 1,
-            "inventory_hash_a": "100",
-            "inventory_hash_b": "200",
+            "release_revision": 100,
         },
     }
     changed = {
         **base,
         "parcel_inventory": {
             **base["parcel_inventory"],
-            "inventory_hash_a": "101",
+            "release_revision": 101,
         },
     }
     assert parcel_refresh_fingerprint(base) != parcel_refresh_fingerprint(changed)
@@ -820,7 +1041,12 @@ def test_set_based_parcel_refresh_sql_compiles() -> None:
     evidence_id = uuid.uuid4()
     sql = str(
         constraint_metric_rows_statement(
-            uuid.uuid4(), uuid.uuid4(), "parcel-v1", evidence_id=evidence_id
+            uuid.uuid4(),
+            uuid.uuid4(),
+            "parcel-v1",
+            evidence_id=evidence_id,
+            state_code="TX",
+            county_fips="48157",
         ).compile(dialect=postgresql.dialect())
     )
     assert "ST_Intersection" in sql
@@ -832,16 +1058,25 @@ def test_set_based_parcel_refresh_sql_compiles() -> None:
 
     percent_sql = str(
         constraint_metric_rows_statement(
-            uuid.uuid4(), uuid.uuid4(), "parcel-v1", "percent"
+            uuid.uuid4(),
+            uuid.uuid4(),
+            "parcel-v1",
+            "percent",
+            state_code="TX",
+            county_fips="48157",
         ).compile(dialect=postgresql.dialect())
     )
     assert "nullif(parcel_snapshot.gis_acres" in percent_sql
     assert "least" in percent_sql
 
     nearest_sql = str(
-        nearest_metric_rows_statement(uuid.uuid4(), uuid.uuid4(), "parcel-v1").compile(
-            dialect=postgresql.dialect()
-        )
+        nearest_metric_rows_statement(
+            uuid.uuid4(),
+            uuid.uuid4(),
+            "parcel-v1",
+            state_code="TX",
+            county_fips="48157",
+        ).compile(dialect=postgresql.dialect())
     )
     assert "LATERAL" in nearest_sql
     assert "ORDER BY ST_Distance" in nearest_sql
@@ -854,7 +1089,12 @@ def test_set_based_parcel_refresh_sql_compiles() -> None:
 def test_intersection_contributions_are_bounded_and_record_specific() -> None:
     sql = str(
         metric_contribution_rows_statement(
-            uuid.uuid4(), uuid.uuid4(), "parcel-v1", "overlap_percent"
+            uuid.uuid4(),
+            uuid.uuid4(),
+            "parcel-v1",
+            "overlap_percent",
+            state_code="TX",
+            county_fips="48157",
         ).compile(dialect=postgresql.dialect())
     )
     assert "spatial_feature.source_record_id" in sql
@@ -864,10 +1104,43 @@ def test_intersection_contributions_are_bounded_and_record_specific() -> None:
     assert "ST_Intersects" in sql
 
 
+@pytest.mark.asyncio
+async def test_refresh_evidence_cleanup_deletes_only_unreferenced_prior_ids() -> None:
+    session = AsyncMock()
+    protected = uuid.uuid4()
+
+    await _delete_unreferenced_refresh_evidence(
+        session,
+        version="parcel-v1",
+        state_code="TX",
+        county_fips="48157",
+        protected_evidence_ids={protected},
+    )
+
+    statement = session.execute.await_args.args[0]
+    compiled = statement.compile(dialect=postgresql.dialect())
+    sql = str(compiled)
+    assert "DELETE FROM evidence" in sql
+    assert "evidence.subject_type" in sql
+    scalar_params = {value for value in compiled.params.values() if isinstance(value, str)}
+    assert {"calculation_version", "state_code", "county_fips"} <= scalar_params
+    assert "parcel_metric.evidence_id = evidence.id" in sql
+    assert "site_metric.evidence_id = evidence.id" in sql
+    assert "parcel_relationship.evidence_id = evidence.id" in sql
+    assert "evidence.id NOT IN" in sql
+    assert [protected] in compiled.params.values()
+    assert len(compiled.params) < 20
+
+
 def test_nearest_contribution_uses_same_knn_shortlist_and_exact_distance() -> None:
     sql = str(
         metric_contribution_rows_statement(
-            uuid.uuid4(), uuid.uuid4(), "parcel-v1", "nearest_distance"
+            uuid.uuid4(),
+            uuid.uuid4(),
+            "parcel-v1",
+            "nearest_distance",
+            state_code="TX",
+            county_fips="48157",
         ).compile(dialect=postgresql.dialect())
     )
     assert "contribution_candidates" in sql
@@ -880,7 +1153,11 @@ def test_nearest_contribution_uses_same_knn_shortlist_and_exact_distance() -> No
 def test_derived_constraint_union_has_bounded_contributing_lineage() -> None:
     sql = str(
         derived_metric_contribution_rows_statement(
-            [uuid.uuid4(), uuid.uuid4()], uuid.uuid4(), "parcel-v1"
+            [uuid.uuid4(), uuid.uuid4()],
+            uuid.uuid4(),
+            "parcel-v1",
+            state_code="TX",
+            county_fips="48157",
         ).compile(dialect=postgresql.dialect())
     )
     assert "spatial_feature.layer_id IN" in sql
@@ -905,6 +1182,8 @@ async def test_nearest_context_refresh_executes_prepared_rows_without_unbound_va
         definition,
         "parcel-screen-v2.1",
         uuid.uuid4(),
+        "TX",
+        "48157",
     )
 
     statement = session.execute.await_args.args[0]
@@ -1001,7 +1280,7 @@ async def test_unimproved_proxy_persists_snapshot_evidence_and_contribution() ->
             "landlens_v2.enrichment.parcel_refresh._definition",
             AsyncMock(return_value=definition),
         )
-        await _refresh_unimproved_proxy(session, "parcel-screen-test")
+        await _refresh_unimproved_proxy(session, "parcel-screen-test", "TX", "48157")
 
     sql = "\n".join(
         str(call.args[0].compile(dialect=postgresql.dialect()))
@@ -1035,13 +1314,47 @@ async def test_layer_metric_evidence_carries_source_checksum_and_method() -> Non
     definition.id = uuid.uuid4()
 
     evidence = await _layer_metric_evidence(
-        session, layer, dataset, definition, "parcel-screen-v2.1"
+        session, layer, dataset, definition, "parcel-screen-v2.1", "TX", "48157"
     )
 
     assert evidence.source_artifact_id == artifact.id
     assert evidence.details["dataset_key"] == "fema_nfhl"
     assert evidence.details["artifact_checksums"] == ["a" * 64]
     assert evidence.details["method"] == "overlap_percent"
+    evidence_sql = str(session.scalars.await_args.args[0].compile(dialect=postgresql.dialect()))
+    assert "spatial_feature.geometry &&" not in evidence_sql
+    assert "JOIN spatial_layer_artifact" in evidence_sql
+    assert "spatial_layer_artifact.layer_id" in evidence_sql
+    assert "JOIN spatial_feature" not in evidence_sql
+
+
+@pytest.mark.asyncio
+async def test_nearest_layer_evidence_cites_complete_layer_artifact_inventory() -> None:
+    layer, dataset = _layer(key="roads", metric_key="arterial_distance", category="road")
+    layer.configuration["aggregation"] = "nearest_distance"
+    layer.evidence_class = "confirmed"
+    layer.effective_date = date(2026, 1, 1)
+    dataset.key = "roads"
+    dataset.name = "Road centerlines"
+    dataset.source_url = "https://example.gov/roads"
+    dataset.limitations = "Screening only"
+    artifact = MagicMock(spec=SourceArtifact)
+    artifact.id = uuid.uuid4()
+    artifact.checksum_sha256 = "b" * 64
+    session = AsyncMock()
+    session.add = MagicMock()
+    session.scalars.return_value = [artifact]
+    definition = MagicMock(spec=MetricDefinition)
+    definition.id = uuid.uuid4()
+
+    evidence = await _layer_metric_evidence(
+        session, layer, dataset, definition, "parcel-screen-v2.1", "TX", "48157"
+    )
+
+    evidence_sql = str(session.scalars.await_args.args[0].compile(dialect=postgresql.dialect()))
+    assert "spatial_feature.geometry &&" not in evidence_sql
+    assert "JOIN spatial_layer_artifact" in evidence_sql
+    assert evidence.details["artifact_checksums"] == ["b" * 64]
 
 
 @pytest.mark.asyncio
@@ -1071,6 +1384,8 @@ async def test_derived_constraint_evidence_excludes_context_layers() -> None:
         {"floodway": constraint_evidence, "roads": context_evidence},
         "parcel-screen-v2.1",
         "constraint union",
+        "TX",
+        "48157",
     )
 
     assert [item["layer_key"] for item in evidence.details["inputs"]] == ["floodway"]
@@ -1099,7 +1414,7 @@ async def test_layer_evidence_does_not_claim_one_artifact_for_mixed_release() ->
     definition.id = uuid.uuid4()
 
     evidence = await _layer_metric_evidence(
-        session, layer, dataset, definition, "parcel-screen-v2.1"
+        session, layer, dataset, definition, "parcel-screen-v2.1", "TX", "48157"
     )
 
     assert evidence.source_artifact_id is None
@@ -1227,6 +1542,39 @@ def test_screener_sql_pins_one_calculation_version() -> None:
     )
     assert sql.count("calculation_version") >= 3
     assert sql.count("metric_definition") >= 3
+    assert sql.count("LEFT OUTER JOIN") >= 3
+
+
+def test_screener_keeps_core_evidence_unknown_until_it_is_materialized() -> None:
+    sql = str(
+        repository.parcel_screener_statement(
+            state_code="TX",
+            county_fips="48157",
+            min_acres=Decimal("50"),
+            max_acres=Decimal("500"),
+            min_unconstrained_acres=None,
+            max_constraint_percent=None,
+            min_completeness=None,
+            calculation_version="parcel-screen-v2.1",
+        ).compile(dialect=postgresql.dialect())
+    )
+    assert "LEFT OUTER JOIN" in sql
+    assert "parcel_snapshot.gis_acres >=" in sql
+    assert "unconstrained_metric.numeric_value >=" not in sql
+
+    zero_completeness_sql = str(
+        repository.parcel_screener_statement(
+            state_code="TX",
+            county_fips="48157",
+            min_acres=None,
+            max_acres=None,
+            min_unconstrained_acres=None,
+            max_constraint_percent=None,
+            min_completeness=Decimal("0"),
+            calculation_version="parcel-screen-v2.1",
+        ).compile(dialect=postgresql.dialect())
+    )
+    assert "completeness_metric.numeric_value >=" not in zero_completeness_sql
 
 
 def test_screener_availability_requires_materialized_current_metrics() -> None:
@@ -1241,6 +1589,60 @@ def test_screener_availability_requires_materialized_current_metrics() -> None:
     assert "JOIN parcel_metric" in sql
     assert "parcel.current_snapshot_id = parcel_snapshot.id" in sql
     assert "parcel.state_code" in sql
+
+
+def test_screener_metric_hydration_excludes_retired_or_site_only_definitions() -> None:
+    sql = str(
+        repository.screener_published_metrics_statement(
+            [uuid.uuid4()],
+            {"mapped_unconstrained_acres"},
+            calculation_version="parcel-screen-v2.1",
+        ).compile(dialect=postgresql.dialect())
+    )
+    assert "metric_definition.active IS true" in sql
+    assert "metric_definition.subject_level IN" in sql
+
+
+@pytest.mark.asyncio
+async def test_screener_requires_county_before_any_database_work() -> None:
+    session = AsyncMock()
+    with pytest.raises(ValidationError, match="County is required"):
+        await repository.screen_parcels(
+            session,
+            state_code="TX",
+            county_fips=None,
+            min_acres=None,
+            max_acres=None,
+            min_unconstrained_acres=None,
+            max_constraint_percent=None,
+            min_completeness=None,
+            metric_filters=None,
+            calculation_version="parcel-screen-v2.1",
+            limit=1,
+            offset=0,
+        )
+    session.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_screener_requires_state_before_any_database_work() -> None:
+    session = AsyncMock()
+    with pytest.raises(ValidationError, match="State is required"):
+        await repository.screen_parcels(
+            session,
+            state_code=None,
+            county_fips="48157",
+            min_acres=None,
+            max_acres=None,
+            min_unconstrained_acres=None,
+            max_constraint_percent=None,
+            min_completeness=None,
+            metric_filters=None,
+            calculation_version="parcel-screen-v2.1",
+            limit=1,
+            offset=0,
+        )
+    session.scalar.assert_not_awaited()
 
 
 def test_site_memberships_preserve_assembly_order() -> None:
@@ -1297,13 +1699,12 @@ async def test_screener_rejects_filter_without_precomputed_metric(
     from landlens_v2.enrichment.parcel_refresh import parcel_refresh_fingerprint
 
     manifest = {
-        "code_version": "landlens-v2-parcel-refresh-2026-08-12.2",
+        "code_version": "landlens-v2-parcel-refresh-2026-08-13.4",
+        "scope": {"state_code": "TX", "county_fips": "48157"},
         "parcel_inventory": {
-            "parcel_count": 0,
-            "parcel_revision": None,
-            "snapshot_revision": None,
-            "inventory_hash_a": "0",
-            "inventory_hash_b": "0",
+            "release_revision": 0,
+            "last_ingestion_job_id": None,
+            "published_at": None,
         },
         "layers": [],
     }
@@ -1311,13 +1712,16 @@ async def test_screener_rejects_filter_without_precomputed_metric(
         "landlens_v2.enrichment.parcel_refresh.parcel_refresh_manifest",
         AsyncMock(return_value=manifest),
     )
-    session.scalar.return_value = parcel_refresh_fingerprint(manifest)
+    refresh_job = MagicMock(spec=ParcelMetricRefreshJob)
+    refresh_job.input_manifest = manifest
+    refresh_job.input_fingerprint = parcel_refresh_fingerprint(manifest)
+    session.scalar.return_value = refresh_job
     session.scalars.return_value = scalar_result
     with pytest.raises(Exception, match="lack active precomputed metrics"):
         await repository.screen_parcels(
             session,
-            state_code=None,
-            county_fips=None,
+            state_code="TX",
+            county_fips="48157",
             min_acres=None,
             max_acres=None,
             min_unconstrained_acres=None,
@@ -1338,25 +1742,27 @@ async def test_screener_rejects_refresh_after_current_snapshot_inventory_changes
 
     previous = {
         "code_version": "parcel-refresh-test",
+        "scope": {"state_code": "TX", "county_fips": "48157"},
         "layers": [],
         "parcel_inventory": {
-            "parcel_count": 1,
-            "inventory_hash_a": "100",
-            "inventory_hash_b": "200",
+            "release_revision": 100,
         },
     }
     current = {
         **previous,
         "parcel_inventory": {
             **previous["parcel_inventory"],
-            "inventory_hash_b": "changed-current-snapshot",
+            "release_revision": 101,
         },
     }
     active_layers = MagicMock()
     active_layers.all.return_value = []
     session = AsyncMock()
     session.execute.return_value = active_layers
-    session.scalar.return_value = parcel_refresh_fingerprint(previous)
+    refresh_job = MagicMock(spec=ParcelMetricRefreshJob)
+    refresh_job.input_manifest = previous
+    refresh_job.input_fingerprint = parcel_refresh_fingerprint(previous)
+    session.scalar.return_value = refresh_job
     monkeypatch.setattr(
         "landlens_v2.enrichment.parcel_refresh.parcel_refresh_manifest",
         AsyncMock(return_value=current),
@@ -1365,8 +1771,8 @@ async def test_screener_rejects_refresh_after_current_snapshot_inventory_changes
     with pytest.raises(ValidationError, match="metrics are stale"):
         await repository.screen_parcels(
             session,
-            state_code=None,
-            county_fips=None,
+            state_code="TX",
+            county_fips="48157",
             min_acres=None,
             max_acres=None,
             min_unconstrained_acres=None,
@@ -1377,6 +1783,14 @@ async def test_screener_rejects_refresh_after_current_snapshot_inventory_changes
             limit=50,
             offset=0,
         )
+    latest_job_sql = str(
+        session.scalar.await_args_list[0]
+        .args[0]
+        .compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True})
+    )
+    assert "parcel_metric_refresh_job.input_manifest" in latest_job_sql
+    assert "county_fips" in latest_job_sql
+    assert "48157" in latest_job_sql
 
 
 @pytest.mark.asyncio
@@ -1389,13 +1803,18 @@ async def test_enrichment_holds_spatial_then_parcel_inventory_barriers(
         assert shared is True
         calls.append("spatial")
 
-    async def parcel_lock(_session, *, shared):
-        assert shared is True
+    async def parcel_locks(_session, site_id):
+        assert isinstance(site_id, uuid.UUID)
         calls.append("parcel")
+        return (("TX", "48157"), ("TX", "48201"))
 
     monkeypatch.setattr(enrichment_repository, "require_workspace_access", AsyncMock())
     monkeypatch.setattr(enrichment_repository, "acquire_analysis_layer_lock", spatial_lock)
-    monkeypatch.setattr(enrichment_repository, "acquire_parcel_inventory_lock", parcel_lock)
+    monkeypatch.setattr(
+        enrichment_repository,
+        "_acquire_site_parcel_inventory_locks",
+        parcel_locks,
+    )
     monkeypatch.setattr(
         enrichment_repository,
         "_enrich_site",
@@ -1409,6 +1828,71 @@ async def test_enrichment_holds_spatial_then_parcel_inventory_barriers(
         "analyst@example.com",
     )
     assert calls == ["spatial", "parcel"]
+
+
+def test_site_scope_discovery_is_distinct_and_deterministically_ordered() -> None:
+    sql = str(
+        enrichment_repository.site_parcel_scopes_statement(uuid.uuid4()).compile(
+            dialect=postgresql.dialect()
+        )
+    )
+    assert "JOIN site_parcel" in sql
+    assert "SELECT DISTINCT parcel.state_code, parcel.county_fips" in sql
+    assert "ORDER BY parcel.state_code, parcel.county_fips" in sql
+
+
+@pytest.mark.asyncio
+async def test_latest_enrichment_locks_member_scopes_before_manifest_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+    site = MagicMock(spec=Site)
+    site.version = 3
+    job = MagicMock(spec=AnalysisJob)
+    job.score_profile_key = "residential-greenfield"
+    job.calculation_version = "residential-v2.1"
+    job.input_fingerprint = "stable"
+    session = AsyncMock()
+    session.scalar.side_effect = [site, job]
+
+    async def spatial_lock(_session, *, shared):
+        assert shared is True
+        events.append("spatial")
+
+    async def parcel_locks(_session, site_id):
+        assert isinstance(site_id, uuid.UUID)
+        events.append("parcel")
+        return (("TX", "48157"), ("TX", "48201"))
+
+    async def manifest(_session, _site_id, _profile, _version):
+        events.append("manifest")
+        return {"stable": True}
+
+    expected = MagicMock(spec=EnrichmentResponse)
+    monkeypatch.setattr(enrichment_repository, "require_workspace_access", AsyncMock())
+    monkeypatch.setattr(enrichment_repository, "acquire_analysis_layer_lock", spatial_lock)
+    monkeypatch.setattr(
+        enrichment_repository,
+        "_acquire_site_parcel_inventory_locks",
+        parcel_locks,
+    )
+    monkeypatch.setattr(enrichment_repository, "_analysis_input_manifest", manifest)
+    monkeypatch.setattr(enrichment_repository, "_manifest_fingerprint", lambda _value: "stable")
+    monkeypatch.setattr(
+        enrichment_repository,
+        "_job_response",
+        MagicMock(return_value=expected),
+    )
+
+    result = await enrichment_repository.latest_enrichment(
+        session,
+        uuid.uuid4(),
+        uuid.uuid4(),
+        "viewer@example.com",
+    )
+
+    assert result is expected
+    assert events == ["spatial", "parcel", "manifest"]
 
 
 @pytest.mark.asyncio

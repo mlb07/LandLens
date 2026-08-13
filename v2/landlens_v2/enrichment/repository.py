@@ -24,7 +24,7 @@ from landlens_v2.api.schemas import (
 )
 from landlens_v2.db.advisory_lock import (
     acquire_analysis_layer_lock,
-    acquire_parcel_inventory_lock,
+    acquire_parcel_inventory_locks,
 )
 from landlens_v2.db.models import (
     AnalysisJob,
@@ -173,7 +173,14 @@ async def enrich_site(
 ) -> EnrichmentResponse:
     await require_workspace_access(session, workspace_id, identity, WRITE_ROLES)
     await acquire_analysis_layer_lock(session, shared=True)
-    await acquire_parcel_inventory_lock(session, shared=True)
+    locked_site = await session.scalar(
+        select(Site.id)
+        .where(Site.id == site_id, Site.workspace_id == workspace_id)
+        .with_for_update()
+    )
+    if locked_site is None:
+        raise NotFoundError("Site not found")
+    await _acquire_site_parcel_inventory_locks(session, site_id)
     try:
         return await _enrich_site(session, workspace_id, site_id, payload, identity)
     except (ConflictError, NotFoundError):
@@ -208,6 +215,25 @@ def stale_site_membership_statement(site_id: uuid.UUID):
             SiteParcel.included_snapshot_id.is_distinct_from(Parcel.current_snapshot_id),
         )
     )
+
+
+def site_parcel_scopes_statement(site_id: uuid.UUID):
+    """Discover immutable member geographies while the parent site row is locked."""
+
+    return (
+        select(Parcel.state_code, Parcel.county_fips)
+        .join(SiteParcel, SiteParcel.parcel_id == Parcel.id)
+        .where(SiteParcel.site_id == site_id)
+        .distinct()
+        .order_by(Parcel.state_code, Parcel.county_fips)
+    )
+
+
+async def _acquire_site_parcel_inventory_locks(
+    session: AsyncSession, site_id: uuid.UUID
+) -> tuple[tuple[str, str], ...]:
+    scopes = (await session.execute(site_parcel_scopes_statement(site_id))).all()
+    return await acquire_parcel_inventory_locks(session, scopes=scopes, shared=True)
 
 
 async def _enrich_site(
@@ -912,12 +938,12 @@ async def latest_enrichment(
         session, workspace_id, identity, frozenset((*WRITE_ROLES, "viewer"))
     )
     await acquire_analysis_layer_lock(session, shared=True)
-    await acquire_parcel_inventory_lock(session, shared=True)
     site = await session.scalar(
-        select(Site).where(Site.id == site_id, Site.workspace_id == workspace_id)
+        select(Site).where(Site.id == site_id, Site.workspace_id == workspace_id).with_for_update()
     )
     if site is None:
         raise NotFoundError("Site not found")
+    await _acquire_site_parcel_inventory_locks(session, site_id)
     job = await session.scalar(
         select(AnalysisJob)
         .where(AnalysisJob.site_id == site_id, AnalysisJob.status == "succeeded")
