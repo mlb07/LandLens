@@ -11,6 +11,10 @@ describe('outbound public-provider policy', () => {
       'https://maps.austintexas.gov/arcgis/rest/services/Shared/Zoning_2/MapServer/identify?f=json',
       'GET',
     ).pathname).toMatch(/\/identify$/)
+    expect(approvedProviderTarget(
+      'https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/State_County/MapServer/1/query?where=STATE%3D%2748%27&f=json',
+      'GET',
+    ).pathname).toMatch(/\/query$/)
   })
 
   it('rejects unrelated editable services and every ArcGIS write operation', () => {

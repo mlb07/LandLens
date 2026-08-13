@@ -8,11 +8,13 @@ describe('ParcelScreener', () => {
   it('shows an exact setup and coverage state without configured canonical data', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('', { status: 503 })))
     render(<ParcelScreener stateCode="TX" onOpenParcel={vi.fn()} />)
-    expect(screen.getByText(/Canonical API URL is not configured/i)).toBeInTheDocument()
+    expect(screen.getByText(/Countywide screening data is being prepared/i)).toBeInTheDocument()
+    expect(screen.queryByText(/API URL|FIPS code/i)).not.toBeInTheDocument()
+    expect(screen.getByLabelText('County')).toHaveValue('Fort Bend County')
     expect(screen.getByText(/No countywide query has run/i)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /Run parcel screen/i }))
     await waitFor(() => expect(screen.getByText(/Canonical screening unavailable/i)).toBeInTheDocument())
-    expect(screen.getByText(/nationwide point-screen fallback is intentionally not used/i)).toBeInTheDocument()
+    expect(screen.getByText(/regular map and parcel lookup still work/i)).toBeInTheDocument()
   })
 
   it('disclaims access and utility capacity in the filter workflow', () => {
@@ -35,6 +37,8 @@ describe('ParcelScreener', () => {
     render(<ParcelScreener stateCode="TX" onOpenParcel={onOpenParcel} />)
     fireEvent.click(screen.getByRole('button', { name: /Run parcel screen/i }))
     await screen.findByText('STACKED ACCOUNT B')
+    expect(screen.getAllByText(/Harris County · TX/i).length).toBeGreaterThan(0)
+    expect(screen.queryByText(/County FIPS/i)).not.toBeInTheDocument()
 
     fireEvent.click(screen.getAllByRole('button', { name: /Open on map/i })[1])
 

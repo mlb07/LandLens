@@ -257,12 +257,16 @@ The official-data provider, scoring layer, and parcel-provider interface are sep
   reports, refreshed parcel metrics, an authorized workspace, and a private Sites tunnel. Until then,
   the new UI reports canonical setup unavailable and the existing 50-state point screen continues to
   work through its public adapters.
-- Final validation for this milestone: 39 frontend/Worker/provider test files and 365 tests pass,
+- Final validation for this milestone: 40 frontend/Worker/provider test files and 367 tests pass,
   plus 281 V2 backend/ingestion/security tests with one expected real-PostGIS environment skip.
   ESLint, Ruff, Ruff formatting, TypeScript/Vite production build, Playwright (2 Chromium flows),
   architecture checks, seven parsed SQL migrations, locked dependencies, and dependency audits pass.
   The live provider verifier now constructs 80 external checks; provider outages remain visible and
   are not converted into successful evidence.
+- Replaced the parcel screener's user-facing state/FIPS inputs with state and county names. County
+  names come from the free, read-only U.S. Census Bureau 2025 TIGERweb county directory, while the
+  five-digit county identifier stays internal. Deployment notices now describe data availability in
+  plain language rather than exposing API URLs or environment-variable instructions to users.
 
 ### 2026-08-12 — V2 canonical foundation, Fort Bend ingestion, and multi-parcel sites
 
