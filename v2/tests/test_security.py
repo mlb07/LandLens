@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -11,6 +12,12 @@ from landlens_v2.api.errors import ForbiddenError, NotFoundError
 from landlens_v2.api.main import create_app
 from landlens_v2.db.models import WorkspaceMember
 from landlens_v2.db.session import Settings
+
+
+def test_development_postgres_port_is_loopback_only() -> None:
+    compose = (Path(__file__).parents[1] / "docker-compose.yml").read_text()
+    assert '"127.0.0.1:5432:5432"' in compose
+    assert '\n      - "5432:5432"' not in compose
 
 
 @pytest.mark.asyncio

@@ -81,6 +81,30 @@ class CountyAdapter:
             ).encode()
         ).hexdigest()
 
+    @property
+    def interpretation_fingerprint(self) -> str:
+        """Bind immutable source records to every rule that affects facts/geometry."""
+
+        payload = {
+            "interpretation_contract_version": "1",
+            "adapter_key": self.adapter_key,
+            "adapter_version": self.adapter_version,
+            "field_aliases": {
+                key: list(value) for key, value in sorted(self.field_aliases.items())
+            },
+            "source_crs_fallback": self.source_crs_fallback,
+            "area_crs": self.area_crs,
+            "output_crs": self.output_crs,
+            "acre_square_units": str(self.acre_square_units),
+            "minimum_geometry_area_acres": str(self.minimum_geometry_area_acres),
+            "source_contract_fingerprint": (
+                self.source_contract.fingerprint if self.source_contract else None
+            ),
+        }
+        return hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+
     def source_identifier(self, properties: Mapping[str, Any]) -> tuple[str, str]:
         """Return the normalized and verbatim source identifiers.
 
@@ -88,7 +112,7 @@ class CountyAdapter:
         is never used as a LandLens canonical parcel UUID.
         """
 
-        raw = self.first_value(properties, self.identifier_fields)
+        raw = self._consistent_identifier_value(properties, self.identifier_fields)
         if raw is None:
             raise ValueError("no configured source identifier field has a value")
         verbatim = str(raw).strip()
@@ -98,18 +122,63 @@ class CountyAdapter:
         return normalized, verbatim
 
     def attribute_join_identifier(self, properties: Mapping[str, Any]) -> str | None:
-        raw = self.first_value(properties, self.attribute_join_fields)
+        raw = self._consistent_identifier_value(properties, self.attribute_join_fields)
         if raw is None:
             return None
         normalized = normalize_source_identifier(str(raw))
         return normalized or None
 
+    @staticmethod
+    def _consistent_identifier_value(
+        properties: Mapping[str, Any], fields: Sequence[str]
+    ) -> Any | None:
+        present = [
+            (field, value)
+            for field in fields
+            if (value := properties.get(field)) is not None and str(value).strip() != ""
+        ]
+        normalized = {normalize_source_identifier(str(value)) for _field, value in present}
+        normalized.discard("")
+        if len(normalized) > 1:
+            names = ", ".join(field for field, _value in present)
+            raise ValueError(f"configured source identifier aliases disagree: {names}")
+        return present[0][1] if present else None
+
     def canonical_attributes(self, properties: Mapping[str, Any]) -> dict[str, Any]:
         result: dict[str, Any] = {}
         for canonical_name, aliases in self.field_aliases.items():
-            result[canonical_name] = self.first_value(properties, aliases)
+            numeric_fact = canonical_name in {
+                "appraisal_acres",
+                "market_value",
+                "appraised_value",
+                "assessed_value",
+                "land_value",
+                "improvement_value",
+            }
+            if not numeric_fact:
+                result[canonical_name] = self.first_value(properties, aliases)
+                continue
+            supplied = [
+                (alias, value)
+                for alias in aliases
+                if (value := properties.get(alias)) is not None and str(value).strip() != ""
+            ]
+            parsed = []
+            for alias, value in supplied:
+                normalized = parse_decimal(value)
+                if normalized is None:
+                    continue
+                if normalized < 0:
+                    raise ValueError(
+                        f"configured alias {alias} for {canonical_name} cannot be negative"
+                    )
+                parsed.append((alias, normalized))
+            distinct = {value for _alias, value in parsed}
+            if len(distinct) > 1:
+                names = ", ".join(alias for alias, _value in parsed)
+                raise ValueError(f"configured aliases for {canonical_name} disagree: {names}")
+            result[canonical_name] = parsed[0][1] if parsed else None
 
-        result["appraisal_acres"] = parse_decimal(result.get("appraisal_acres"))
         for field in (
             "market_value",
             "appraised_value",
@@ -178,14 +247,15 @@ def parse_decimal(value: Any) -> Decimal | None:
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, Decimal):
-        return value
+        return value if value.is_finite() else None
     text = str(value).strip().replace(",", "").replace("$", "")
     if not text:
         return None
     try:
-        return Decimal(text)
+        parsed = Decimal(text)
     except InvalidOperation:
         return None
+    return parsed if parsed.is_finite() else None
 
 
 def parse_integer(value: Any) -> int | None:

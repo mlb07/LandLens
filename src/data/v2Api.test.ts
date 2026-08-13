@@ -144,6 +144,37 @@ describe('V2 API contract', () => {
     expect(result).toMatchObject({ items: [], total: 0, limit: 50, offset: 0 })
   })
 
+  it('treats zero completeness as no restriction so unknown evidence stays visible', async () => {
+    vi.stubEnv('VITE_V2_API_URL', 'https://v2.example.test')
+    const fetchMock = vi.fn().mockResolvedValue(response({
+      items: [{
+        parcel: {
+          id: UUIDS.parcelA,
+          state_code: 'TX',
+          county_fips: '48157',
+          gis_acres: '75',
+        },
+        data_completeness: null,
+        metrics: [],
+      }],
+      total: 1,
+      limit: 50,
+      offset: 0,
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await screenV2Parcels({
+      stateCode: 'TX',
+      countyFips: '48157',
+      minCompleteness: 0,
+      limit: 50,
+      offset: 0,
+    })
+
+    expect(String(fetchMock.mock.calls[0][0])).not.toContain('min_completeness')
+    expect(result.items[0]).toMatchObject({ dataCompleteness: 0, gisAcres: 75 })
+  })
+
   it('creates, persists progress, connects both UUID parcels, then enriches', async () => {
     vi.stubEnv('VITE_V2_WORKSPACE_ID', UUIDS.workspace)
     let version = 1

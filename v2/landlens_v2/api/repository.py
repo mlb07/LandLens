@@ -51,7 +51,6 @@ from landlens_v2.db.models import (
     SourceDataset,
     SourceRecord,
     SourceRecordArtifact,
-    SpatialLayer,
     UploadedDocument,
     Workspace,
     WorkspaceMember,
@@ -345,12 +344,34 @@ def parcel_screener_statement(
     metric_filters: dict[str, tuple[str, Any]] | None = None,
     calculation_version: str = "parcel-screen-v2.1",
 ) -> Select[Any]:
-    unconstrained = aliased(ParcelMetric)
-    unconstrained_def = aliased(MetricDefinition)
-    constraint_percent = aliased(ParcelMetric)
-    constraint_def = aliased(MetricDefinition)
-    completeness = aliased(ParcelMetric)
-    completeness_def = aliased(MetricDefinition)
+    def core_metric(key: str, name: str):
+        return (
+            select(
+                ParcelMetric.parcel_snapshot_id.label("snapshot_id"),
+                ParcelMetric.numeric_value.label("numeric_value"),
+                ParcelMetric.updated_at.label("updated_at"),
+            )
+            .join(
+                MetricDefinition,
+                ParcelMetric.metric_definition_id == MetricDefinition.id,
+            )
+            .where(
+                MetricDefinition.key == key,
+                MetricDefinition.subject_level.in_(("parcel", "both")),
+                MetricDefinition.active.is_(True),
+                MetricDefinition.version == calculation_version,
+                ParcelMetric.calculation_version == calculation_version,
+            )
+            .subquery(name)
+        )
+
+    # Core evidence is optional until the corresponding authoritative layers
+    # have been acquired and proved complete. Acreage/county screening must
+    # still return canonical parcels, while any requested evidence filter
+    # naturally excludes rows whose metric remains unknown.
+    unconstrained = core_metric("mapped_unconstrained_acres", "unconstrained_metric")
+    constraint_percent = core_metric("unique_constraint_percent", "constraint_metric")
+    completeness = core_metric("data_completeness", "completeness_metric")
     statement = (
         select(
             Parcel,
@@ -358,43 +379,20 @@ def parcel_screener_statement(
             func.ST_AsGeoJSON(ParcelSnapshot.centroid)
             .cast(type_=ParcelSnapshot.attributes.type)
             .label("centroid"),
-            unconstrained.numeric_value.label("mapped_unconstrained_acres"),
-            constraint_percent.numeric_value.label("unique_constraint_percent"),
-            completeness.numeric_value.label("data_completeness"),
+            unconstrained.c.numeric_value.label("mapped_unconstrained_acres"),
+            constraint_percent.c.numeric_value.label("unique_constraint_percent"),
+            completeness.c.numeric_value.label("data_completeness"),
             func.greatest(
-                unconstrained.updated_at,
-                constraint_percent.updated_at,
-                completeness.updated_at,
+                unconstrained.c.updated_at,
+                constraint_percent.c.updated_at,
+                completeness.c.updated_at,
             ).label("precomputed_at"),
         )
         .join(ParcelSnapshot, Parcel.current_snapshot_id == ParcelSnapshot.id)
-        .join(unconstrained, unconstrained.parcel_snapshot_id == ParcelSnapshot.id)
-        .join(unconstrained_def, unconstrained.metric_definition_id == unconstrained_def.id)
-        .join(constraint_percent, constraint_percent.parcel_snapshot_id == ParcelSnapshot.id)
-        .join(
-            constraint_def,
-            constraint_percent.metric_definition_id == constraint_def.id,
-        )
-        .join(completeness, completeness.parcel_snapshot_id == ParcelSnapshot.id)
-        .join(completeness_def, completeness.metric_definition_id == completeness_def.id)
-        .where(
-            Parcel.status == "active",
-            unconstrained_def.key == "mapped_unconstrained_acres",
-            unconstrained_def.subject_level.in_(("parcel", "both")),
-            unconstrained_def.active.is_(True),
-            unconstrained.calculation_version == calculation_version,
-            unconstrained_def.version == calculation_version,
-            constraint_def.key == "unique_constraint_percent",
-            constraint_def.subject_level.in_(("parcel", "both")),
-            constraint_def.active.is_(True),
-            constraint_percent.calculation_version == calculation_version,
-            constraint_def.version == calculation_version,
-            completeness_def.key == "data_completeness",
-            completeness_def.subject_level.in_(("parcel", "both")),
-            completeness_def.active.is_(True),
-            completeness.calculation_version == calculation_version,
-            completeness_def.version == calculation_version,
-        )
+        .outerjoin(unconstrained, unconstrained.c.snapshot_id == ParcelSnapshot.id)
+        .outerjoin(constraint_percent, constraint_percent.c.snapshot_id == ParcelSnapshot.id)
+        .outerjoin(completeness, completeness.c.snapshot_id == ParcelSnapshot.id)
+        .where(Parcel.status == "active")
     )
     if state_code:
         statement = statement.where(Parcel.state_code == state_code.upper())
@@ -405,11 +403,11 @@ def parcel_screener_statement(
     if max_acres is not None:
         statement = statement.where(ParcelSnapshot.gis_acres <= max_acres)
     if min_unconstrained_acres is not None:
-        statement = statement.where(unconstrained.numeric_value >= min_unconstrained_acres)
+        statement = statement.where(unconstrained.c.numeric_value >= min_unconstrained_acres)
     if max_constraint_percent is not None:
-        statement = statement.where(constraint_percent.numeric_value <= max_constraint_percent)
-    if min_completeness is not None:
-        statement = statement.where(completeness.numeric_value >= min_completeness)
+        statement = statement.where(constraint_percent.c.numeric_value <= max_constraint_percent)
+    if min_completeness is not None and min_completeness > 0:
+        statement = statement.where(completeness.c.numeric_value >= min_completeness)
     for metric_key, (operator, value) in (metric_filters or {}).items():
         metric = aliased(ParcelMetric)
         definition = aliased(MetricDefinition)
@@ -435,6 +433,29 @@ def parcel_screener_statement(
     return statement
 
 
+def screener_published_metrics_statement(
+    snapshot_ids: list[uuid.UUID],
+    published_keys: set[str],
+    *,
+    calculation_version: str,
+) -> Select[Any]:
+    """Hydrate only currently published parcel-level metric definitions."""
+
+    return (
+        select(ParcelMetric, MetricDefinition, Evidence)
+        .join(MetricDefinition, ParcelMetric.metric_definition_id == MetricDefinition.id)
+        .outerjoin(Evidence, ParcelMetric.evidence_id == Evidence.id)
+        .where(
+            ParcelMetric.parcel_snapshot_id.in_(snapshot_ids),
+            ParcelMetric.calculation_version == calculation_version,
+            MetricDefinition.key.in_(published_keys),
+            MetricDefinition.version == calculation_version,
+            MetricDefinition.active.is_(True),
+            MetricDefinition.subject_level.in_(("parcel", "both")),
+        )
+    )
+
+
 async def screen_parcels(
     session: AsyncSession,
     *,
@@ -451,38 +472,48 @@ async def screen_parcels(
     offset: int,
 ) -> ParcelScreenerResponse:
     from landlens_v2.enrichment.parcel_refresh import (
+        active_layers_for_scope_statement,
         parcel_refresh_fingerprint,
         parcel_refresh_manifest,
     )
 
-    await acquire_analysis_layer_lock(session, shared=True)
-    await acquire_parcel_inventory_lock(session, shared=True)
+    if county_fips is None:
+        raise ValidationError("County is required for parcel screening")
+    if state_code is None:
+        raise ValidationError("State is required for parcel screening")
 
-    active_layers = (
-        await session.execute(
-            select(SpatialLayer, SourceDataset)
-            .join(SourceDataset, SpatialLayer.dataset_id == SourceDataset.id)
-            .where(
-                SpatialLayer.active.is_(True),
-                SourceDataset.active.is_(True),
-                or_(SpatialLayer.expires_at.is_(None), SpatialLayer.expires_at >= func.now()),
-            )
-            .order_by(SpatialLayer.key)
-        )
-    ).all()
-    current_refresh_fingerprint = parcel_refresh_fingerprint(
-        await parcel_refresh_manifest(session, active_layers)
+    await acquire_analysis_layer_lock(session, shared=True)
+    await acquire_parcel_inventory_lock(
+        session,
+        state_code=state_code,
+        county_fips=county_fips,
+        shared=True,
     )
-    latest_refresh_fingerprint = await session.scalar(
-        select(ParcelMetricRefreshJob.input_fingerprint)
+
+    latest_refresh_statement = (
+        select(ParcelMetricRefreshJob)
         .where(
             ParcelMetricRefreshJob.calculation_version == calculation_version,
             ParcelMetricRefreshJob.status == "succeeded",
+            ParcelMetricRefreshJob.county_fips == county_fips,
+            ParcelMetricRefreshJob.state_code == state_code.upper(),
         )
         .order_by(ParcelMetricRefreshJob.finished_at.desc())
         .limit(1)
     )
-    if latest_refresh_fingerprint != current_refresh_fingerprint:
+    latest_refresh = await session.scalar(latest_refresh_statement)
+    latest_scope = (latest_refresh.input_manifest or {}).get("scope", {}) if latest_refresh else {}
+    scope_state = latest_scope.get("state_code")
+    if not isinstance(scope_state, str) or len(scope_state) != 2:
+        raise ValidationError("Parcel screener metrics are stale; refresh materialized metrics")
+
+    active_layers = (
+        await session.execute(active_layers_for_scope_statement(scope_state, county_fips))
+    ).all()
+    current_refresh_fingerprint = parcel_refresh_fingerprint(
+        await parcel_refresh_manifest(session, active_layers, scope_state, county_fips)
+    )
+    if latest_refresh.input_fingerprint != current_refresh_fingerprint:
         raise ValidationError("Parcel screener metrics are stale; refresh materialized metrics")
     requested_keys = set(metric_filters or {})
     if requested_keys:
@@ -532,14 +563,10 @@ async def screen_parcels(
     published_rows = (
         (
             await session.execute(
-                select(ParcelMetric, MetricDefinition, Evidence)
-                .join(MetricDefinition, ParcelMetric.metric_definition_id == MetricDefinition.id)
-                .outerjoin(Evidence, ParcelMetric.evidence_id == Evidence.id)
-                .where(
-                    ParcelMetric.parcel_snapshot_id.in_(snapshot_ids),
-                    ParcelMetric.calculation_version == calculation_version,
-                    MetricDefinition.key.in_(published_keys),
-                    MetricDefinition.version == calculation_version,
+                screener_published_metrics_statement(
+                    snapshot_ids,
+                    published_keys,
+                    calculation_version=calculation_version,
                 )
             )
         ).all()

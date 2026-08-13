@@ -72,6 +72,34 @@ npm run dev
 
 The Census API key in `.env` is optional. Without it, ACS population and BPS permit trends are shown as unavailable rather than estimated. `VITE_V2_API_URL` is optional for public lookup: when configured, the browser prefers ingested canonical parcels and falls back to the existing public-adapter network on a miss or outage. Canonical workspace connect, enrichment, and deletion require the configured API origin.
 
+### Zero-cost local V2 integration
+
+After the local PostGIS database is running and the numbered V2 migrations have been applied, one
+command starts loopback-only FastAPI and Vite, creates or reuses a private local workspace, and
+writes its non-secret connection values to the ignored `.env.development.local` file:
+
+```bash
+npm run dev:v2
+```
+
+Open `http://127.0.0.1:5173`. Countywide parcel lookup and screening are anonymous public reads.
+Saved-site connection and enrichment use a development-only same-origin bridge: Vite removes any
+browser-supplied identity assertion and inserts one fixed single-user local subject before proxying
+to FastAPI. This convenience boundary is never included in a production build and accepts only
+loopback API/frontend origins. The command does not contact, create, or authorize a paid service.
+
+With approved Fort Bend data loaded and both processes running, verify the anonymous screener,
+exact-parcel lookup, spoof-resistant workspace bridge, parcel membership, current-input enrichment,
+and cleanup against real local PostGIS:
+
+```bash
+npm run verify:local-v2
+```
+
+The command does not fabricate canonical coverage. A county appears only after approved source
+artifacts have been acquired, checksum/manifests have been verified, parcels and evidence have been
+ingested, and parcel metrics have been refreshed using the procedures in [`v2/README.md`](v2/README.md).
+
 ### Run the V2 data foundation
 
 The national V2 schema and API live in [`v2/`](v2/README.md). They use one canonical parcel model for every state; county and state differences belong in ingestion adapters rather than separate schemas. Fort Bend is the proving ground, Harris is the second verified county adapter, and expansion continues through Houston, Texas, and every state without creating state-specific databases.

@@ -14,6 +14,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlunparse
@@ -57,6 +58,9 @@ class SourceContract:
     manifest_kinds: tuple[str, ...]
     source_urls: tuple[str, ...]
     required_fields: tuple[str, ...]
+    required_nonblank_fields: tuple[str, ...]
+    required_numeric_fields: tuple[str, ...]
+    required_nonnegative_fields: tuple[str, ...]
     expected_geometry_types: tuple[str, ...]
     record_equalities: Mapping[str, Any]
     geography: GeographyContract
@@ -69,6 +73,9 @@ class SourceContract:
             "manifest_kinds": list(self.manifest_kinds),
             "source_urls": [_normalize_url(value) for value in self.source_urls],
             "required_fields": list(self.required_fields),
+            "required_nonblank_fields": list(self.required_nonblank_fields),
+            "required_numeric_fields": list(self.required_numeric_fields),
+            "required_nonnegative_fields": list(self.required_nonnegative_fields),
             "expected_geometry_types": list(self.expected_geometry_types),
             "record_equalities": dict(self.record_equalities),
             "geography": self.geography.to_dict(),
@@ -106,6 +113,9 @@ def load_source_contract(raw: Any, *, label: str = "source_contract") -> SourceC
         "manifest_kinds",
         "source_urls",
         "required_fields",
+        "required_nonblank_fields",
+        "required_numeric_fields",
+        "required_nonnegative_fields",
         "expected_geometry_types",
         "record_equalities",
         "geography",
@@ -141,6 +151,27 @@ def load_source_contract(raw: Any, *, label: str = "source_contract") -> SourceC
         raise SourceContractConfigurationError(
             f"{label}.required_fields contains prohibited ownership or mailing fields: "
             + ", ".join(sensitive)
+        )
+    required_nonblank_fields = _unique_strings(
+        raw.get("required_nonblank_fields", []), "required_nonblank_fields"
+    )
+    if not set(required_nonblank_fields).issubset(required_fields):
+        raise SourceContractConfigurationError(
+            f"{label}.required_nonblank_fields must also appear in required_fields"
+        )
+    required_numeric_fields = _unique_strings(
+        raw.get("required_numeric_fields", []), "required_numeric_fields"
+    )
+    if not set(required_numeric_fields).issubset(required_nonblank_fields):
+        raise SourceContractConfigurationError(
+            f"{label}.required_numeric_fields must also appear in required_nonblank_fields"
+        )
+    required_nonnegative_fields = _unique_strings(
+        raw.get("required_nonnegative_fields", []), "required_nonnegative_fields"
+    )
+    if not set(required_nonnegative_fields).issubset(required_numeric_fields):
+        raise SourceContractConfigurationError(
+            f"{label}.required_nonnegative_fields must also appear in required_numeric_fields"
         )
 
     expected_geometry_types = tuple(
@@ -197,6 +228,9 @@ def load_source_contract(raw: Any, *, label: str = "source_contract") -> SourceC
         manifest_kinds=manifest_kinds,
         source_urls=source_urls,
         required_fields=required_fields,
+        required_nonblank_fields=required_nonblank_fields,
+        required_numeric_fields=required_numeric_fields,
+        required_nonnegative_fields=required_nonnegative_fields,
         expected_geometry_types=expected_geometry_types,
         record_equalities={str(key): value for key, value in equalities.items()},
         geography=geography,
@@ -371,6 +405,37 @@ def validate_feature_contract(
     if missing:
         raise SourceContractError(
             f"feature {sequence} is missing source-contract fields: {', '.join(missing)}"
+        )
+    blank = [
+        field
+        for field in contract.required_nonblank_fields
+        if properties.get(field) is None or str(properties.get(field)).strip() == ""
+    ]
+    if blank:
+        raise SourceContractError(
+            f"feature {sequence} has blank required source-contract fields: {', '.join(blank)}"
+        )
+    invalid_numeric = []
+    negative_numeric = []
+    for field in contract.required_numeric_fields:
+        try:
+            value = Decimal(str(properties[field]).replace(",", "").strip())
+        except (InvalidOperation, ValueError):
+            invalid_numeric.append(field)
+            continue
+        if not value.is_finite():
+            invalid_numeric.append(field)
+        elif field in contract.required_nonnegative_fields and value < 0:
+            negative_numeric.append(field)
+    if invalid_numeric:
+        raise SourceContractError(
+            f"feature {sequence} has invalid numeric source-contract fields: "
+            + ", ".join(invalid_numeric)
+        )
+    if negative_numeric:
+        raise SourceContractError(
+            f"feature {sequence} has negative source-contract fields: "
+            + ", ".join(negative_numeric)
         )
     for field, expected in contract.record_equalities.items():
         actual = properties.get(field)

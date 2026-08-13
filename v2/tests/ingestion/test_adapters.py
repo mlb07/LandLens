@@ -7,6 +7,7 @@ from landlens_v2.ingestion.adapters import (
     AdapterConfigurationError,
     load_county_adapter,
     normalize_source_identifier,
+    parse_decimal,
 )
 
 from .conftest import ADAPTER, ROOT
@@ -103,6 +104,53 @@ def test_harris_adapter_uses_verified_hcad_fields_without_owner_aliases():
     )
 
 
+@pytest.mark.parametrize("field", ["PropertyNumber", "PROPNUMBER", "Property_N"])
+def test_fort_bend_property_number_aliases_have_identical_identity(field):
+    adapter = load_county_adapter(ROOT / "config" / "county_adapters" / "fort_bend_tx.json")
+
+    normalized, verbatim = adapter.source_identifier({field: "5910-04-022-0700-907"})
+
+    assert normalized == "5910040220700907"
+    assert verbatim == "5910-04-022-0700-907"
+
+
+def test_fort_bend_property_number_precedes_cad_reference_and_uid():
+    adapter = load_county_adapter(ROOT / "config" / "county_adapters" / "fort_bend_tx.json")
+
+    normalized, _verbatim = adapter.source_identifier(
+        {"Property_N": "5910-04-022-0700-907", "CAD_Refere": "R100000", "UID": "50090"}
+    )
+
+    assert normalized == "5910040220700907"
+
+
+def test_fort_bend_rejects_disagreeing_property_number_aliases():
+    adapter = load_county_adapter(ROOT / "config" / "county_adapters" / "fort_bend_tx.json")
+    properties = {
+        "PropertyNumber": "9999-99-999-9999-999",
+        "Property_N": "5910-04-022-0700-907",
+    }
+
+    with pytest.raises(ValueError, match="source identifier aliases disagree"):
+        adapter.source_identifier(properties)
+    with pytest.raises(ValueError, match="source identifier aliases disagree"):
+        adapter.attribute_join_identifier(properties)
+
+
+@pytest.mark.parametrize(
+    "properties",
+    [
+        {"CADReferenceNumber": "R100000", "UID": "50090"},
+        {"PropertyNumber": " ", "PROPNUMBER": None, "Property_N": "", "UID": "50090"},
+    ],
+)
+def test_fort_bend_rejects_cad_reference_and_uid_as_identity(properties):
+    adapter = load_county_adapter(ROOT / "config" / "county_adapters" / "fort_bend_tx.json")
+
+    with pytest.raises(ValueError, match="no configured source identifier field has a value"):
+        adapter.source_identifier(properties)
+
+
 def test_parcel_source_audit_attributes_exclude_owner_and_mailing_fields():
     adapter = load_county_adapter(ADAPTER)
 
@@ -164,3 +212,109 @@ def test_every_shipped_county_adapter_declares_strict_source_and_geography_contr
         assert adapter.source_contract.manifest_required is True
         assert adapter.source_contract.geography.county_fips == adapter.county_fips
         assert adapter.source_contract.geography.state_code == adapter.state_code
+
+
+def test_fort_bend_adapter_maps_current_certified_shapefile_field_names():
+    adapter = load_county_adapter(ROOT / "config" / "county_adapters" / "fort_bend_tx.json")
+
+    assert set(adapter.source_contract.required_fields) == {
+        "Property_N",
+        "Land_Size1",
+        "Total_Valu",
+        "Land_Value",
+        "Improvemen",
+    }
+    assert set(adapter.source_contract.required_nonblank_fields) == set(
+        adapter.source_contract.required_fields
+    )
+    assert set(adapter.source_contract.required_numeric_fields) == {
+        "Land_Size1",
+        "Total_Valu",
+        "Land_Value",
+        "Improvemen",
+    }
+    assert set(adapter.source_contract.required_nonnegative_fields) == set(
+        adapter.source_contract.required_numeric_fields
+    )
+
+    attributes = adapter.canonical_attributes(
+        {
+            "Land_Size1": 0.1972,
+            "Land_State": "A1",
+            "Total_Valu": 208500,
+            "Land_Value": 29900,
+            "Improvemen": 178600,
+        }
+    )
+
+    assert attributes["appraisal_acres"] == Decimal("0.1972")
+    assert attributes["land_use_code"] == "A1"
+    assert attributes["market_value"] == Decimal("208500")
+    assert attributes["land_value"] == Decimal("29900")
+    assert attributes["improvement_value"] == Decimal("178600")
+    # The 2026 certified release contains one valid, non-empty 0.000042-acre
+    # mapped remnant. Retain a positive floor without rejecting that official
+    # parcel or permitting empty/zero-area geometry.
+    assert adapter.minimum_geometry_area_acres == Decimal("0.000001")
+    assert len(adapter.interpretation_fingerprint) == 64
+
+
+def test_fort_bend_rejects_conflicting_numeric_fact_aliases():
+    adapter = load_county_adapter(ROOT / "config" / "county_adapters" / "fort_bend_tx.json")
+
+    with pytest.raises(ValueError, match="aliases for market_value disagree"):
+        adapter.canonical_attributes({"Total_Valu": 208500, "TotalValue": 999})
+
+
+@pytest.mark.parametrize("value", ["NaN", "Infinity", "-Infinity", Decimal("NaN")])
+def test_decimal_parser_rejects_nonfinite_values(value):
+    assert parse_decimal(value) is None
+
+
+@pytest.mark.parametrize("value", ["-1", Decimal("-0.01")])
+def test_canonical_parcel_numeric_facts_reject_negative_values(value):
+    adapter = load_county_adapter(ROOT / "config" / "county_adapters" / "fort_bend_tx.json")
+
+    with pytest.raises(ValueError, match="cannot be negative"):
+        adapter.canonical_attributes({"TotalValue": value})
+
+
+def test_fort_bend_adapter_retains_only_reviewed_nonownership_certified_fields():
+    adapter = load_county_adapter(ROOT / "config" / "county_adapters" / "fort_bend_tx.json")
+
+    safe = adapter.safe_source_attributes(
+        {
+            "Property_N": "5910-04-022-0700-907",
+            "Land_Size1": 0.1972,
+            "Total_Valu": 208500,
+            "Land_Value": 29900,
+            "Improvemen": 178600,
+            "OwnerName": "PRIVATE",
+            "OWNER_ADDRESS": "PRIVATE",
+            "MailingAddress": "PRIVATE",
+            "TaxpayerName": "PRIVATE",
+            "UnreviewedCertifiedColumn": "NOT APPROVED",
+        }
+    )
+
+    assert safe == {
+        "Property_N": "5910-04-022-0700-907",
+        "Land_Size1": 0.1972,
+        "Total_Valu": 208500,
+        "Land_Value": 29900,
+        "Improvemen": 178600,
+    }
+
+
+def test_interpretation_fingerprint_changes_when_fact_parsing_rules_change(tmp_path):
+    source = ROOT / "config" / "county_adapters" / "fort_bend_tx.json"
+    original = load_county_adapter(source)
+    raw = json.loads(source.read_text())
+    raw["adapter_version"] = "future-parser"
+    raw["field_aliases"]["market_value"] = ["DifferentVerifiedAlias"]
+    changed_path = tmp_path / "changed-parser.json"
+    changed_path.write_text(json.dumps(raw))
+    changed = load_county_adapter(changed_path)
+
+    assert changed.canonical_identity_fingerprint == original.canonical_identity_fingerprint
+    assert changed.interpretation_fingerprint != original.interpretation_fingerprint

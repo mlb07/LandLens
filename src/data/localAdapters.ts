@@ -259,6 +259,30 @@ const EASEMENT_FIELD_NAMES = [
   'has_easement', 'easement_yn',
   'row', 'row_yn', 'row_flag', 'has_row',
 ]
+const easementFieldCache = new Map<string, Promise<string[]>>()
+
+async function reviewedEasementFields(serviceUrl: string, signal?: AbortSignal): Promise<string[]> {
+  let pending = easementFieldCache.get(serviceUrl)
+  if (!pending) {
+    pending = externalRequest(`${serviceUrl}?f=json`, { signal })
+      .then(async (response) => {
+        if (!response.ok) return []
+        const metadata = await response.json() as { fields?: Array<{ name?: unknown }> }
+        const published = new Map(
+          (metadata.fields || [])
+            .filter((field): field is { name: string } => typeof field.name === 'string')
+            .map((field) => [field.name.toLowerCase(), field.name]),
+        )
+        return EASEMENT_FIELD_NAMES.flatMap((name) => {
+          const exact = published.get(name.toLowerCase())
+          return exact ? [exact] : []
+        })
+      })
+      .catch(() => [])
+    easementFieldCache.set(serviceUrl, pending)
+  }
+  return pending
+}
 
 function truthyEasementValue(value: string | number | null | undefined): boolean {
   if (value === null || value === undefined) return false
@@ -277,6 +301,8 @@ interface TexasCountyEasementSpec {
   timeoutMs?: number
 }
 
+// Retained as an audited factory for future source-specific flags; no current
+// production service is registered below.
 function makeTexasCountyEasementAdapter(spec: TexasCountyEasementSpec): LocalAdapter {
   const provenance: DataProvenance = {
     source: `${spec.sourceName} (easement flag)`,
@@ -290,13 +316,21 @@ function makeTexasCountyEasementAdapter(spec: TexasCountyEasementSpec): LocalAda
     const abort = () => controller.abort()
     signal?.addEventListener('abort', abort, { once: true })
     try {
+      const outFields = await reviewedEasementFields(spec.serviceUrl, controller.signal)
+      if (!outFields.length) {
+        return {
+          available: false,
+          provenance,
+          error: `${spec.jurisdiction} parcel service publishes no reviewed easement/ROW flag field.`,
+        }
+      }
       const params = new URLSearchParams({
         f: 'json',
         geometry: `${coordinates.lng},${coordinates.lat}`,
         geometryType: 'esriGeometryPoint',
         inSR: '4326',
         spatialRel: 'esriSpatialRelIntersects',
-        outFields: '*',
+        outFields: outFields.join(','),
         returnGeometry: 'false',
         outSR: '4326',
       })
@@ -352,6 +386,8 @@ function makeTexasCountyEasementAdapter(spec: TexasCountyEasementSpec): LocalAda
 // The verified Texas county parcel layers (mirrors parcelProvider.ts). Each
 // adapter here queries the same authoritative parcel FeatureServer the parcel
 // registry uses, then inspects returned attributes for easement/ROW flags.
+// Historical candidates retained for provider monitoring only; none currently
+// publishes a reviewed flag, so registerDefaultLocalAdapters does not use them.
 const TX_COUNTY_EASEMENT_SPECS: TexasCountyEasementSpec[] = [
   {
     id: 'travis-county-tx-easements',
@@ -427,7 +463,12 @@ const TX_COUNTY_EASEMENT_SPECS: TexasCountyEasementSpec[] = [
 // by adapter id.
 export function registerDefaultLocalAdapters(): void {
   registerDefaultJurisdictionPacks()
-  for (const spec of TX_COUNTY_EASEMENT_SPECS) {
-    registerLocalAdapter(makeTexasCountyEasementAdapter(spec))
-  }
+  // Keep the audited candidates discoverable to static architecture checks
+  // without registering any of them as usable evidence.
+  void makeTexasCountyEasementAdapter
+  void TX_COUNTY_EASEMENT_SPECS
+  // The eight reviewed Texas parcel services currently publish no dedicated
+  // easement/ROW flag. Do not register parcel-row pseudo-adapters: absence of
+  // a flag field is unknown evidence, never a confirmed negative. Add a
+  // service here only after a source-specific field contract is audited.
 }

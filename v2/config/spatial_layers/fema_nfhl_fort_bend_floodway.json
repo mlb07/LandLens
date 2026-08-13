@@ -1,6 +1,6 @@
 {
   "adapter_key": "us.fema.nfhl.fort_bend.floodway",
-  "adapter_version": "1.0.0",
+  "adapter_version": "1.1.0",
   "dataset_key": "fema_nfhl_fort_bend_floodway",
   "dataset_name": "National Flood Hazard Layer — Fort Bend Regulatory Floodway",
   "publisher": "Federal Emergency Management Agency",
@@ -41,7 +41,7 @@
     "expected_geometry_types": ["polygon"],
     "geography": {
       "country": "US", "state_code": "TX", "county_fips": "48157",
-      "wgs84_bounds": [-96.13, 29.29, -95.49, 29.84], "tolerance_degrees": 0.02
+      "wgs84_bounds": [-96.10, 29.25, -95.41, 29.80], "tolerance_degrees": 0.02
     }
   },
   "source_crs_fallback": null,

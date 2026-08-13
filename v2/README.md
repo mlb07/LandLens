@@ -100,11 +100,16 @@ idempotently upserts features. Service-area geometry remains context—not proof
 After loading layers or new parcel snapshots, build the versioned parcel index:
 
 ```sh
-uv run landlens-refresh-parcel-metrics --version parcel-screen-v2.1
+uv run landlens-refresh-parcel-metrics \
+  --state-code TX \
+  --county-fips 48157 \
+  --version parcel-screen-v2.1
 ```
 
 The refresh performs set-based PostGIS intersections and atomically replaces the selected metric
-version so facts that disappeared from a newer source release cannot survive as stale rows. It emits the explicitly
+version within the required state/county scope, so refreshing one county never deletes or invalidates
+another county's materialization. Each successful job binds its county-scoped parcel, applicable-layer,
+artifact, and feature inventory; the screener accepts only the latest matching county job. It emits the explicitly
 labeled `likely_unimproved_proxy` only when source-reported improvement value or building count is
 present; missing source fields remain unknown. Parcel publication, refresh, screener reads, and site
 enrichment share a transaction-scoped inventory barrier. Analysis callers always acquire the spatial
@@ -147,6 +152,13 @@ Before ingesting data, complete the local setup above and apply every numbered m
 A fresh database created by `docker compose` applies them automatically; an existing database must
 be migrated before running the command. The ingestion process requires a reachable PostGIS database
 configured by `LANDLENS_DATABASE_URL`.
+
+The current verified local release is FBCAD's **2026 Certified GIS Data — Parcels and
+Shapefiles**, published from the official GIS Data page and downloaded from the publisher-hosted
+ZIP dated July 9, 2026. Its checksum is retained outside Git with the local artifact manifest. The
+`CamaSummary` layer contains 385,212 polygon rows and 385,204 unique appraisal identifiers; six
+split identifiers are strictly dissolved only when all approved source attributes match. See
+`docs/fort_bend_evidence_sources.md` for the audited geometry limits and evidence-layer sources.
 
 The shipped Fort Bend adapter is
 `config/county_adapters/fort_bend_tx.json`. It recognizes current FBCAD identifiers and field names

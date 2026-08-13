@@ -1,10 +1,10 @@
 {
   "adapter_key": "us.usfws.nwi.fort_bend.wetlands",
-  "adapter_version": "1.0.0",
+  "adapter_version": "1.2.0",
   "dataset_key": "usfws_nwi_fort_bend_wetlands",
   "dataset_name": "National Wetlands Inventory — Fort Bend extract",
   "publisher": "U.S. Fish and Wildlife Service",
-  "source_url": "https://fwspublicservices.wim.usgs.gov/wetlandsmapservice/rest/services/Wetlands/MapServer/0",
+  "source_url": "https://documentst.ecosphere.fws.gov/wetlands/data/State-Downloads/TX_geopackage_wetlands.zip",
   "license": "U.S. federal public data; preserve NWI source metadata and limitations",
   "coverage": {"country": "US", "state_codes": ["TX"], "county_fips": ["48157"]},
   "coverage_complete": false,
@@ -12,7 +12,7 @@
   "limitations": [
     "NWI is screening evidence and does not establish jurisdictional wetland boundaries.",
     "Acquire a bounded Fort Bend extract and independently validate the wetland mapping-status coverage before asserting coverage_complete.",
-    "Field names are qualified by the published ArcGIS layer and must be acquired exactly as configured.",
+    "The Fort Bend extract must be clipped from the official May 2026 Texas GeoPackage to an independently verified county boundary.",
     "The configured WGS84 envelope and 0.02 degree tolerance are a wrong-county preflight guard, not a county boundary or completeness proof."
   ],
   "layer_key": "usfws.nwi.fort_bend.wetlands",
@@ -28,18 +28,18 @@
   "unit": "percent",
   "value_field": null,
   "aggregation": "overlap_percent",
-  "source_key_fields": ["Wetlands.GLOBALID"],
-  "retained_fields": ["Wetlands.GLOBALID", "Wetlands.ATTRIBUTE", "Wetlands.WETLAND_TYPE"],
+  "source_key_fields": ["NWI_ID"],
+  "retained_fields": ["NWI_ID", "ATTRIBUTE", "WETLAND_TYPE"],
   "source_contract": {
     "manifest_required": true,
     "manifest_kinds": ["operator_asserted_official_download"],
-    "source_urls": ["https://fwspublicservices.wim.usgs.gov/wetlandsmapservice/rest/services/Wetlands/MapServer/0"],
-    "required_fields": ["Wetlands.GLOBALID", "Wetlands.ATTRIBUTE", "Wetlands.WETLAND_TYPE"],
+    "source_urls": ["https://documentst.ecosphere.fws.gov/wetlands/data/State-Downloads/TX_geopackage_wetlands.zip"],
+    "required_fields": ["NWI_ID", "ATTRIBUTE", "WETLAND_TYPE"],
     "record_equalities": {},
     "expected_geometry_types": ["polygon"],
     "geography": {
       "country": "US", "state_code": "TX", "county_fips": "48157",
-      "wgs84_bounds": [-96.13, 29.29, -95.49, 29.84], "tolerance_degrees": 0.02
+      "wgs84_bounds": [-96.10, 29.25, -95.41, 29.80], "tolerance_degrees": 0.02
     }
   },
   "source_crs_fallback": null,

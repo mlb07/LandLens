@@ -3,6 +3,11 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { cloudflare } from '@cloudflare/vite-plugin'
 import { sites } from './build/sites-vite-plugin'
+import {
+  applyLocalV2Identity,
+  localV2BridgeEnabled,
+  localV2DevTarget,
+} from './build/local-v2-proxy'
 
 const manualChunks: Record<string, string[]> = {
   'leaflet': ['leaflet', 'react-leaflet'],
@@ -45,6 +50,19 @@ export default defineConfig(({ command }) => ({
       },
     },
   },
+  server: command === 'serve' && localV2BridgeEnabled(process.env.LANDLENS_ENABLE_LOCAL_V2_BRIDGE)
+    ? {
+        proxy: {
+          '/api/v2': {
+            target: localV2DevTarget(process.env.LANDLENS_LOCAL_V2_API_URL),
+            changeOrigin: false,
+            configure(proxy) {
+              proxy.on('proxyReq', applyLocalV2Identity)
+            },
+          },
+        },
+      }
+    : undefined,
   test: {
     environment: 'jsdom',
     globals: true,

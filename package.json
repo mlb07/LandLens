@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:v2": "node scripts/run-local-v2.mjs",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
@@ -14,7 +15,8 @@
     "test:e2e": "playwright test",
     "db:generate": "node scripts/generate-db-migration.mjs",
     "verify:providers": "node scripts/verify-provider-contracts.mjs",
-    "verify:architecture": "node scripts/verify-national-architecture.mjs",
+    "verify:local-v2": "node scripts/verify-local-v2.mjs",
+    "verify:architecture": "node scripts/verify-national-architecture.mjs && node scripts/generate-provider-field-policy.mjs --check",
     "audit:parcel-facts": "node scripts/audit-parcel-fact-schemas.mjs",
     "calibrate": "node scripts/calibrate-against-ground-truth.mjs"
   },

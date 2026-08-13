@@ -1,3 +1,5 @@
+import { PARCEL_QUERY_FIELDS } from './parcel-provider-fields.mjs'
+
 /**
  * Exact outbound policy for LandLens public-data proxies.
  *
@@ -29,7 +31,7 @@ const READ_ONLY_ARCGIS_SERVICES = new Set([
   'https://gis.odf.oregon.gov/ags1/rest/services/WebMercator/TaxlotsDisplay/MapServer/0',
   'https://gis2.statelands.wyo.gov/arcgis/rest/services/oslisde/Parcels2025/MapServer/0',
   'https://gisdata.in.gov/server/rest/services/Hosted/Parcel_Boundaries_of_Indiana_Current/FeatureServer/0',
-  'https://gisportal.fortbendcountytx.gov/arcgis/rest/services/InteractiveMap/Parcels_Public/FeatureServer/1',
+  'https://gisweb.fbcad.org/arcgis/rest/services/Hosted/FBCAD_Public_Data/FeatureServer/0',
   'https://gisweb.wycokck.org/arcgis/rest/services/UGMAPS/UGMAPS_4_V02_Parcels/MapServer/7',
   'https://hazards.fema.gov/arcgis/rest/services/public/NFHL/MapServer/28',
   'https://mapd.kcmo.org/kcgis/rest/services/AGOL/MapServer/6',
@@ -90,6 +92,26 @@ const READ_ONLY_ARCGIS_SERVICES = new Set([
   'https://vginmaps.vdem.virginia.gov/arcgis/rest/services/VA_Base_Layers/VA_Parcels/FeatureServer/0',
 ].map(normalizeService))
 
+const FORT_BEND_SERVICE = normalizeService(
+  'https://gisweb.fbcad.org/arcgis/rest/services/Hosted/FBCAD_Public_Data/FeatureServer/0',
+)
+const FORT_BEND_SAFE_FIELDS = new Set([
+  'propnumber', 'uid', 'quickrefid', 'totalvalue', 'landvalue', 'impvalue', 'situs',
+  'legal', 'yearbuilt', 'totsqftlvg', 'landsizeft', 'landsizeac', 'land_state_code',
+].map((value) => value.toLowerCase()))
+const ARCGIS_QUERY_PARAMETERS = new Set([
+  'f', 'where', 'geometry', 'geometrytype', 'insr', 'outsr', 'spatialrel',
+  'returngeometry', 'outfields', 'objectids', 'resultrecordcount', 'resultoffset',
+  'orderbyfields', 'returnidsonly', 'returncountonly', 'returnz', 'returnm',
+  'geometryprecision', 'maxallowableoffset', 'quantizationparameters',
+  'returndomainnames', 'distance', 'units',
+])
+const ARCGIS_IDENTIFY_PARAMETERS = new Set([
+  'f', 'geometry', 'geometrytype', 'sr', 'layers', 'tolerance', 'mapextent',
+  'imageDisplay', 'returngeometry', 'returnfieldname', 'returnunformattedvalues',
+].map((value) => value.toLowerCase()))
+const PROHIBITED_FIELD = /(?:^|[^a-z])(?:owner(?:ship|name|address)?|mail(?:ing)?|taxpayer|assessee|grantee|care.?of|recipient|contact)/i
+
 function normalizeService(raw) {
   const url = new URL(raw)
   return `${url.hostname.toLowerCase()}${url.pathname.replace(/\/$/, '').toLowerCase()}`
@@ -122,6 +144,55 @@ function isReadOnlyArcGisRoute(target) {
   return false
 }
 
+function validateArcGisParameters(target) {
+  const lowerPath = target.pathname.toLowerCase()
+  const operation = lowerPath.endsWith('/query') ? 'query'
+    : lowerPath.endsWith('/identify') ? 'identify' : 'metadata'
+  const allowed = operation === 'query' ? ARCGIS_QUERY_PARAMETERS
+    : operation === 'identify' ? ARCGIS_IDENTIFY_PARAMETERS : new Set(['f'])
+  const seen = new Set()
+  const values = new Map()
+  for (const [rawKey, value] of target.searchParams) {
+    const key = rawKey.toLowerCase()
+    if (seen.has(key) || !allowed.has(key)) throw new Error('invalid-target')
+    seen.add(key)
+    values.set(key, value)
+  }
+  const service = `${target.hostname.toLowerCase()}${target.pathname
+    .replace(/\/(?:query|identify)$/i, '').replace(/\/$/, '').toLowerCase()}`
+  const parcelFields = PARCEL_QUERY_FIELDS[service]
+  if (parcelFields && operation === 'identify') throw new Error('invalid-target')
+  if (service === FORT_BEND_SERVICE && operation === 'identify') throw new Error('invalid-target')
+  if (operation !== 'query') return
+  if (service === FORT_BEND_SERVICE || parcelFields) {
+    const where = values.get('where')?.replace(/\s+/g, '')
+    if (where !== undefined && where !== '1=1') throw new Error('invalid-target')
+    if (values.has('orderbyfields')) throw new Error('invalid-target')
+    const objectIds = values.get('objectids')
+    if (objectIds !== undefined && !/^\d+(?:,\d+)*$/.test(objectIds)) throw new Error('invalid-target')
+  }
+  const outFields = values.get('outfields')
+  if (outFields === undefined) {
+    const identifiersOnly = values.get('returnidsonly')?.toLowerCase() === 'true'
+    const countOnly = values.get('returncountonly')?.toLowerCase() === 'true'
+    if ((service === FORT_BEND_SERVICE || parcelFields) && !identifiersOnly && !countOnly) {
+      throw new Error('invalid-target')
+    }
+    return
+  }
+  const fields = outFields.split(',').map((value) => value.trim()).filter(Boolean)
+  if (!fields.length || fields.some((field) => field === '*' || PROHIBITED_FIELD.test(field))) {
+    throw new Error('invalid-target')
+  }
+  if (service === FORT_BEND_SERVICE && fields.some((field) => !FORT_BEND_SAFE_FIELDS.has(field.toLowerCase()))) {
+    throw new Error('invalid-target')
+  }
+  if (parcelFields) {
+    const approved = new Set(parcelFields)
+    if (fields.some((field) => !approved.has(field.toLowerCase()))) throw new Error('invalid-target')
+  }
+}
+
 function isReadOnlyDirectRoute(target) {
   const host = target.hostname.toLowerCase()
   const path = target.pathname
@@ -144,10 +215,15 @@ export function approvedProviderTarget(rawUrl, method = 'GET') {
     throw new Error('invalid-target')
   }
   if (normalizedMethod !== 'GET') throw new Error('invalid-target')
-  if (isReadOnlyArcGisRoute(target) || isReadOnlyDirectRoute(target)) return target
+  if (isReadOnlyArcGisRoute(target)) {
+    validateArcGisParameters(target)
+    return target
+  }
+  if (isReadOnlyDirectRoute(target)) return target
   throw new Error('invalid-target')
 }
 
 export const providerPolicyTesting = Object.freeze({
   serviceCount: READ_ONLY_ARCGIS_SERVICES.size,
+  parcelServiceCount: Object.keys(PARCEL_QUERY_FIELDS).length,
 })

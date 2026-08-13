@@ -31,4 +31,4 @@ Visitors can delete saved sites, export portfolio data, restore a backup, or cle
 
 Do not enter confidential title material, personal information, credentials, or information you are not authorized to process. LandLens is a portfolio project and preliminary research tool, not a system of record.
 
-Last updated: August 12, 2026.
+Last updated: August 13, 2026.
