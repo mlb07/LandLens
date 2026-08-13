@@ -77,6 +77,9 @@ def normalize_geometry(
     if not output_polygons:
         raise GeometryNormalizationError("transformed geometry has no polygonal area")
     output_polygon = MultiPolygon(output_polygons)
+    west, south, east, north = output_polygon.bounds
+    if west < -180 or east > 180 or south < -90 or north > 90:
+        raise GeometryNormalizationError("transformed geometry falls outside EPSG:4326 bounds")
 
     acres = (Decimal(str(projected_polygon.area)) / adapter.acre_square_units).quantize(
         Decimal("0.000001"), rounding=ROUND_HALF_UP

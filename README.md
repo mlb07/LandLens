@@ -2,13 +2,13 @@
 
 [![Quality gate](https://github.com/mlb07/LandLens/actions/workflows/quality.yml/badge.svg)](https://github.com/mlb07/LandLens/actions/workflows/quality.yml)
 
-**Decision-first U.S. land screening using public GIS, parcel constraints, acquisition economics, and transparent scoring.**
+**Decision-first U.S. land screening using public GIS, canonical parcels, site assemblies, and transparent evidence.**
 
 [Try the live demo](https://landlens-screen.mobrr.chatgpt.site/) · [Read the project record](docs/PROJECT_RECORD.md) · [Review privacy and data handling](PRIVACY.md)
 
 ![LandLens — decision-first U.S. land screening](public/og.png)
 
-LandLens helps answer one deliberately narrow question: **is this parcel interesting enough to justify deeper diligence?** It combines public-source evidence with user-supplied deal context, surfaces hard blockers before a score, and explains what still needs professional verification. It is a preliminary screening tool—not a survey, title opinion, appraisal, entitlement determination, or investment decision.
+LandLens helps answer one deliberately narrow question: **does this parcel or assembled site deserve deeper diligence?** It combines public-source evidence with user-supplied deal context, surfaces hard blockers before a score, and explains what still needs professional verification. It is a preliminary screening tool—not a survey, title opinion, appraisal, entitlement determination, utility-capacity confirmation, or investment decision.
 
 ## Why I built it
 
@@ -28,7 +28,8 @@ The product is designed around three principles:
 - Builds a parcel-wide screening envelope without double-counting overlapping spatial constraints.
 - Calculates cost per net-developable acre and compares it with public assessor land value when available.
 - Builds ordered multi-parcel site assemblies and preserves every parcel boundary through saves, reports, comparison, backup, CSV, and GeoJSON export.
-- Suppresses single-parcel scores and constraint envelopes for multi-parcel sites until true assembly-wide enrichment has run.
+- Runs canonical PostGIS enrichment across a complete one- or multi-parcel site when the private V2 service is connected, and suppresses stale or parcel-only legacy results when they do not represent the full assembly.
+- When a populated private V2 service is connected, provides a narrow countywide parcel screener over precomputed, versioned metrics and a bounded PostGIS vector-tile endpoint; unsupported filters remain explicit rather than silently guessed.
 - Supports saved-site stages, side-by-side comparison, batch CSV screening, reports, JSON backup/restore, and CSV/GeoJSON export.
 - Uses jurisdiction packs for source-faithful Austin, Houston, Dallas, and Charlotte entitlement screening.
 - Keeps anonymous portfolios on the visitor's device; authenticated Sites users receive private, user-scoped cloud sync.
@@ -47,7 +48,7 @@ flowchart LR
   G --> H
 ```
 
-The production worker proxies requests only to registered providers, rejects redirects, bounds request and response bodies, and rate-limits repeated public requests. Saved cloud portfolios use optimistic concurrency and a hashed user partition key; anonymous visitors fall back to browser storage.
+The production worker proxies requests only to registered providers, rejects redirects, bounds request and response bodies, and applies a bounded, isolate-local abuse throttle to repeated public and canonical queries. Deployments must also configure Cloudflare's account-level rate limiting or WAF for globally enforced quotas across worker isolates. An optional private same-origin tunnel forwards only the platform-authenticated user subject to V2; browser-supplied identity headers are discarded. Saved cloud portfolios use optimistic concurrency and a hashed stable user partition key; anonymous visitors fall back to browser storage.
 
 ## Technology
 
@@ -69,16 +70,32 @@ cp .env.example .env
 npm run dev
 ```
 
-The Census API key in `.env` is optional. Without it, population trend is shown as unavailable rather than estimated. `VITE_V2_API_URL` is also optional: when configured, the browser prefers ingested canonical parcels and falls back to the existing public-adapter network on a miss or outage.
+The Census API key in `.env` is optional. Without it, ACS population and BPS permit trends are shown as unavailable rather than estimated. `VITE_V2_API_URL` is optional for public lookup: when configured, the browser prefers ingested canonical parcels and falls back to the existing public-adapter network on a miss or outage. Canonical workspace connect, enrichment, and deletion require the configured API origin.
 
 ### Run the V2 data foundation
 
-The national V2 schema and API live in [`v2/`](v2/README.md). They use one canonical parcel model for every state; county and state differences belong in ingestion adapters rather than separate schemas. Fort Bend County is the first complete adapter and ingestion slice, not a Texas-only architectural fork.
+The national V2 schema and API live in [`v2/`](v2/README.md). They use one canonical parcel model for every state; county and state differences belong in ingestion adapters rather than separate schemas. Fort Bend is the proving ground, Harris is the second verified county adapter, and expansion continues through Houston, Texas, and every state without creating state-specific databases.
+
+The code now includes the reusable enrichment, screener, acquisition, evidence-layer, reconciliation,
+and private-bridge machinery. Production PostGIS data is a separate operational concern: a hosted
+database, applied migrations, acquired source artifacts, refreshed metrics, and a private tunnel
+must be configured before the canonical UI can return real countywide results. The existing public
+nationwide point-screen network remains the graceful fallback.
+
+For hosted use, bind the private backend service as `CUSTOMER_HTTP_V2_API`, configure that origin to
+trust only the worker-injected `X-LandLens-User-Subject` identity header, and set
+`VITE_V2_API_URL` to the same-origin bridge/API origin and `VITE_V2_WORKSPACE_ID` to a workspace in
+which the signed-in user is a member. The browser never supplies this trusted header itself.
+
+Authenticated portfolio ownership uses only the stable platform subject. Any historical
+email-digest D1 partitions are quarantined rather than guessed onto a current account; deployments
+with such rows must follow the independently verified, inventory-guarded
+[portfolio recovery runbook](docs/QUARANTINED_PORTFOLIO_RECOVERY.md).
 
 ### Validation
 
 ```bash
-npm test                    # 291 unit/provider/component/worker tests
+npm test                    # unit/provider/component/worker tests
 npm run lint               # ESLint
 npm run build              # TypeScript + production build
 npm run test:e2e           # Browser save → compare → report flow

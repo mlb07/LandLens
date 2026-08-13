@@ -90,6 +90,62 @@ async def test_viewer_cannot_mutate_workspace() -> None:
 
 
 @pytest.mark.asyncio
+async def test_site_delete_is_idempotent_after_workspace_authorization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    authorize = AsyncMock()
+    monkeypatch.setattr(repository, "require_workspace_access", authorize)
+    session = AsyncMock()
+    session.scalar.return_value = None
+    workspace_id = uuid.uuid4()
+    site_id = uuid.uuid4()
+    client_site_id = uuid.uuid4()
+
+    await repository.delete_site(session, workspace_id, site_id, client_site_id, "auth0|owner")
+
+    authorize.assert_awaited_once_with(session, workspace_id, "auth0|owner", repository.ADMIN_ROLES)
+    lookup = str(session.scalar.await_args.args[0])
+    assert "site.workspace_id" in lookup
+    assert "site.id" in lookup
+    session.execute.assert_not_awaited()
+    session.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_site_delete_resolves_scoped_site_before_deleting_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(repository, "require_workspace_access", AsyncMock())
+    session = AsyncMock()
+    client_site_id = uuid.uuid4()
+    session.scalar.return_value = MagicMock(client_site_id=client_site_id)
+
+    await repository.delete_site(session, uuid.uuid4(), uuid.uuid4(), client_site_id, "auth0|owner")
+
+    assert session.execute.await_count == 2
+    first_mutation = str(session.execute.await_args_list[0].args[0])
+    assert "DELETE FROM evidence" in first_mutation
+    session.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_site_delete_rejects_wrong_client_identity_before_evidence_mutation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(repository, "require_workspace_access", AsyncMock())
+    session = AsyncMock()
+    session.scalar.return_value = MagicMock(client_site_id=uuid.uuid4())
+
+    with pytest.raises(repository.ConflictError, match="client_site_id"):
+        await repository.delete_site(
+            session, uuid.uuid4(), uuid.uuid4(), uuid.uuid4(), "auth0|owner"
+        )
+
+    session.execute.assert_not_awaited()
+    session.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_public_search_query_does_not_join_ownership() -> None:
     result = MagicMock()
     result.all.return_value = []
@@ -109,7 +165,7 @@ async def test_public_search_query_does_not_join_ownership() -> None:
 
 
 @pytest.mark.asyncio
-async def test_authenticated_search_can_match_owner_names() -> None:
+async def test_internal_owner_search_flag_cannot_bypass_privacy_boundary() -> None:
     result = MagicMock()
     result.all.return_value = []
     session = AsyncMock()
@@ -124,8 +180,8 @@ async def test_authenticated_search_can_match_owner_names() -> None:
         include_owner_search=True,
     )
     sql = str(session.execute.await_args.args[0])
-    assert "parcel_ownership" in sql
-    assert "reported_owner_text" in sql
+    assert "parcel_ownership" not in sql
+    assert "reported_owner_text" not in sql
 
 
 @pytest.mark.asyncio
@@ -143,7 +199,7 @@ async def test_public_parcel_route_requests_redacted_owners(
 
 
 @pytest.mark.asyncio
-async def test_authenticated_parcel_route_requests_owner_data(
+async def test_authenticated_parcel_route_still_redacts_owner_data(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
@@ -151,7 +207,6 @@ async def test_authenticated_parcel_route_requests_owner_data(
         "get_settings",
         lambda: Settings(trusted_identity_header="x-trusted-subject"),
     )
-    monkeypatch.setattr(repository, "may_access_owner_data", AsyncMock(return_value=True))
     lookup = AsyncMock(side_effect=NotFoundError("not found"))
     monkeypatch.setattr(repository, "parcel_at", lookup)
     app = create_app()
@@ -162,14 +217,11 @@ async def test_authenticated_parcel_route_requests_owner_data(
             headers={"x-trusted-subject": "auth0|user-123"},
         )
     assert response.status_code == 404
-    assert lookup.await_args.kwargs["include_owners"] is True
+    assert lookup.await_args.kwargs["include_owners"] is False
 
 
 @pytest.mark.asyncio
 async def test_owner_data_requires_contributor_membership() -> None:
     session = AsyncMock()
-    session.scalar.return_value = None
-    assert await repository.may_access_owner_data(session, "auth0|viewer") is False
-    sql = str(session.scalar.await_args.args[0])
-    assert "workspace_member" in sql
-    assert "role" in sql
+    assert await repository.may_access_owner_data(session, "auth0|workspace-owner") is False
+    session.assert_not_awaited()

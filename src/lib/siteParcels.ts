@@ -1,4 +1,4 @@
-import type { ParcelSnapshot, SavedSite, SiteAnalysis } from '../types/site'
+import type { IntendedUse, ParcelSnapshot, SavedSite, ScoreCategory, SiteAnalysis, V2AssemblyEnrichment } from '../types/site'
 
 export interface ParcelAssemblySummary {
   count: number
@@ -8,8 +8,24 @@ export interface ParcelAssemblySummary {
   appraisalParcelCount: number
 }
 
+const CANONICAL_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
 export function parcelKey(parcel: Pick<ParcelSnapshot, 'id' | 'provenance'>): string {
+  const normalizedId = parcel.id.trim().toLowerCase()
+  // Canonical UUIDs are globally stable parcel identities. Provider display
+  // labels and provenance can legitimately change between dataset refreshes,
+  // but must never make the same canonical parcel appear twice.
+  if (CANONICAL_UUID_PATTERN.test(normalizedId)) return `canonical\u0000${normalizedId}`
   return `${parcel.provenance?.source ?? ''}\u0000${parcel.id}`
+}
+
+export function normalizedParcelId(id: string): string {
+  const normalized = id.trim()
+  return CANONICAL_UUID_PATTERN.test(normalized) ? normalized.toLowerCase() : normalized
+}
+
+export function sameOrderedParcelIds(left: string[], right: string[]): boolean {
+  return left.length === right.length && left.every((id, index) => normalizedParcelId(id) === normalizedParcelId(right[index]))
 }
 
 export function uniqueParcels(parcels: ParcelSnapshot[]): ParcelSnapshot[] {
@@ -51,7 +67,145 @@ export function summarizeParcels(parcels: ParcelSnapshot[]): ParcelAssemblySumma
 }
 
 /** Prevents a last-selected parcel result from being presented as a site-wide result. */
-export function analysisForParcelAssembly(analysis: SiteAnalysis, parcelCount: number): SiteAnalysis {
+const SCORE_CATEGORIES = new Set<ScoreCategory>(['zoning', 'netDevelopable', 'floodplain', 'wetlands', 'slope', 'utilities', 'access', 'soils', 'stormwater', 'easements', 'contamination', 'species', 'market', 'hazards'])
+
+export interface AssemblyEnrichmentContext {
+  siteVersion?: number
+  intendedUse?: IntendedUse
+  parcelIds?: string[]
+}
+
+export function isCompleteAssemblyEnrichment(enrichment: V2AssemblyEnrichment | undefined, parcelCount: number, context?: AssemblyEnrichmentContext): enrichment is V2AssemblyEnrichment {
+  return Boolean(
+    enrichment &&
+    typeof enrichment === 'object' &&
+    enrichment.status === 'succeeded' &&
+    enrichment.siteSnapshotId &&
+    Number.isInteger(enrichment.siteVersion) &&
+    enrichment.isCurrentSiteVersion === true &&
+    enrichment.isCurrentInputs === true &&
+    enrichment.intendedUse === 'residential' &&
+    (context?.siteVersion === undefined || enrichment.siteVersion === context.siteVersion) &&
+    (context?.intendedUse === undefined || enrichment.intendedUse === context.intendedUse) &&
+    (context?.parcelIds === undefined || (Array.isArray(enrichment.analyzedParcelIds) && sameOrderedParcelIds(enrichment.analyzedParcelIds, context.parcelIds))) &&
+    enrichment.summary &&
+    enrichment.summary.parcelCount === parcelCount &&
+    enrichment.summary.isFullSiteAnalysis === true &&
+    Number.isFinite(enrichment.summary.dataCompleteness) &&
+    enrichment.summary.dataCompleteness >= 0 &&
+    enrichment.summary.dataCompleteness <= 100 &&
+    enrichment.score &&
+    typeof enrichment.score.profileKey === 'string' &&
+    typeof enrichment.score.confidence === 'number' &&
+    Array.isArray(enrichment.score.components) &&
+    Array.isArray(enrichment.score.redFlags) &&
+    Array.isArray(enrichment.score.openQuestions) &&
+    Array.isArray(enrichment.metrics) &&
+    Array.isArray(enrichment.evidence),
+  )
+}
+
+export function completeAssemblyEnrichmentOfSite(site: Pick<SavedSite, 'parcels' | 'parcel' | 'coordinates' | 'screeningArea' | 'inputs' | 'v2Binding' | 'assemblyEnrichment'>): V2AssemblyEnrichment | undefined {
+  const parcels = parcelsOfSite(site)
+  const parcelIds = parcels.map((parcel) => parcel.id)
+  if (!site.v2Binding?.connectedParcelIds || !sameOrderedParcelIds(site.v2Binding.connectedParcelIds, parcelIds)) return undefined
+  return isCompleteAssemblyEnrichment(site.assemblyEnrichment, parcels.length, {
+    intendedUse: site.inputs.intendedUse,
+    siteVersion: site.v2Binding.siteVersion,
+    parcelIds,
+  }) ? site.assemblyEnrichment : undefined
+}
+
+export function assemblyScreenDepthDescription(site: Pick<SavedSite, 'parcels' | 'parcel' | 'coordinates' | 'screeningArea' | 'inputs' | 'v2Binding' | 'assemblyEnrichment'>): string {
+  const parcels = parcelsOfSite(site)
+  const parcelCount = parcels.length
+  if (parcelCount < 2) return ''
+  const enrichment = completeAssemblyEnrichmentOfSite(site)
+  if (enrichment) {
+    return `Canonical union and assembly-wide constraints were calculated for all ${parcelCount} parcels at snapshot ${enrichment.siteSnapshotId}, site version ${enrichment.siteVersion}. Boundaries and acreages remain preliminary screening evidence, not a survey.`
+  }
+  return 'Assembly membership and summed acreage are saved. A geometric union and assembly-wide constraint overlay have not been calculated.'
+}
+
+function analysisFromAssemblyEnrichment(analysis: SiteAnalysis, enrichment: V2AssemblyEnrichment): SiteAnalysis {
+  const recommendation = enrichment.score.recommendation
+  const overallScore = enrichment.score.overallScore
+  const components = new Map(enrichment.score.components.flatMap((component) => {
+    const rawKey = component.category ?? component.key
+    const mappedKey = rawKey === 'physical_constraints' ? 'netDevelopable'
+      : rawKey === 'infrastructure_context' ? 'utilities'
+        : rawKey === 'jurisdiction_context' ? 'zoning'
+          : rawKey === 'market_momentum' ? 'market'
+            : rawKey
+    const key = mappedKey
+    return key && SCORE_CATEGORIES.has(key as ScoreCategory) ? [[key as ScoreCategory, component] as const] : []
+  }))
+  const metrics = Object.fromEntries(Object.entries(analysis.metrics).map(([key, metric]) => {
+    const component = components.get(key as ScoreCategory)
+    if (!component) return [key, {
+      ...metric,
+      score: null,
+      status: 'unknown',
+      displayValue: 'No V2 component',
+      summary: 'The complete-site response did not publish this component.',
+      detail: 'No single-parcel score is reused for the assembly.',
+      provenance: undefined,
+    }]
+    return [key, {
+      ...metric,
+      label: component.label ?? metric.label,
+      score: typeof component.score === 'number' ? component.score : null,
+      weight: typeof component.weight === 'number' ? component.weight : metric.weight,
+      status: 'official',
+      displayValue: typeof component.score === 'number' ? `${component.score}/100` : 'V2 evidence',
+      summary: component.explanation ?? 'Calculated across the complete canonical site assembly.',
+      detail: component.explanation ?? `Complete-site component from ${enrichment.score.profileKey} ${enrichment.score.profileVersion}.`,
+      provenance: undefined,
+    }]
+  })) as SiteAnalysis['metrics']
+  const verdict = recommendation === 'advance' ? 'Advance'
+    : recommendation === 'hold' ? 'Hold'
+      : recommendation === 'reject' ? 'Reject'
+        : 'Assembly enriched · recommendation pending'
+  const verdictTone = recommendation === 'advance' ? 'strong'
+    : recommendation === 'hold' ? 'research'
+      : recommendation === 'reject' ? 'weak'
+        : 'manual'
+  const rejected = recommendation === 'reject'
+  const unresolved = recommendation === null
+  return {
+    ...analysis,
+    finalScore: rejected ? null : overallScore,
+    rawScore: overallScore,
+    scoredWeight: Math.max(0, Math.min(100, enrichment.summary.dataCompleteness)),
+    verdict,
+    verdictTone,
+    confidence: enrichment.score.confidence,
+    confidenceLabel: enrichment.score.confidence >= 80 ? 'High' : enrichment.score.confidence >= 50 ? 'Moderate' : 'Limited',
+    confidencePenalty: 0,
+    hardGates: rejected ? [{
+      id: 'v2-canonical-reject',
+      label: 'Canonical residential rejection gate',
+      reason: enrichment.score.redFlags[0] ?? 'The complete-site residential profile returned a reject recommendation. This site is held out of portfolio ranking.',
+      triggered: true,
+    }] : unresolved ? [{
+      id: 'v2-recommendation-pending',
+      label: 'Canonical recommendation pending',
+      reason: 'Complete-site metrics were returned, but the scoring profile did not issue an advance, hold, or reject recommendation.',
+      triggered: true,
+    }] : [],
+    gatedToManual: rejected || unresolved,
+    metrics,
+    nationalContext: undefined,
+    strengths: recommendation === 'advance' ? ['The complete-site scoring profile recommends advancing this assembly to the next diligence stage.'] : [],
+    redFlags: enrichment.score.redFlags,
+    unknowns: enrichment.score.openQuestions,
+    nextSteps: enrichment.score.openQuestions.length ? enrichment.score.openQuestions.map((question) => `Resolve: ${question}`) : ['Review complete-site evidence and source limitations before advancing.'],
+  }
+}
+
+export function analysisForParcelAssembly(analysis: SiteAnalysis, parcelCount: number, enrichment?: V2AssemblyEnrichment, context?: AssemblyEnrichmentContext): SiteAnalysis {
+  if (isCompleteAssemblyEnrichment(enrichment, parcelCount, context)) return analysisFromAssemblyEnrichment(analysis, enrichment)
   if (parcelCount <= 1) return analysis
   return {
     ...analysis,

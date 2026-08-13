@@ -207,6 +207,63 @@ The official-data provider, scoring layer, and parcel-provider interface are sep
 
 ## Change log
 
+### 2026-08-12 — V2 complete-site enrichment, screener, and national rollout machinery
+
+- Completed the reusable V2 calculation path rather than creating a Fort Bend-only fork. A canonical
+  site can contain one or many immutable parcel snapshots; PostGIS unions the assembly, calculates
+  gross acreage, appraisal comparison, ownership fragmentation, contiguity, configured constraint
+  intersections, unique mapped constraint acreage, mapped-unconstrained acreage, road/district/
+  demographic context, evidence completeness, fatal gates, five explainable residential components,
+  and advance/hold/reject output. Every result is tied to a site version, calculation/profile version,
+  source artifacts, input fingerprint, and immutable evidence snapshot. Changed membership, intended
+  use, source inputs, or freshness invalidates stale results instead of silently reusing them.
+- Added an authenticated canonical-site connection flow to the existing React product. It creates or
+  resumes a V2 site only in an explicitly configured workspace, optimistically synchronizes exact
+  ordered parcel membership and metadata, requests full-site enrichment, and persists only strictly
+  validated results. Single-parcel sites may use V2 too. Rejected/noncontiguous results are held out
+  of portfolio ranking, and legacy parcel scores are never presented as complete-site facts.
+- Added a public, version-pinned countywide parcel screener over precomputed metrics and a bounded,
+  index-friendly PostGIS vector-tile endpoint. Filters cover acreage, mapped-unconstrained acreage,
+  floodway/floodplain/wetland/slope percentages, arterial distance, school district, MUD/CCN context,
+  the explicitly labeled likely-unimproved proxy, and evidence completeness. A requested metric that
+  is not actually indexed returns an error instead of being ignored.
+- Added auditable ArcGIS acquisition with object-ID inventory completeness, explicit safe fields,
+  retry/redirect/body bounds, polygon/line/point support, atomic artifact manifests, and checksums.
+  County and spatial imports are idempotent and temporal; destructive reconciliation is opt-in and
+  additionally requires a matching positive complete manifest plus zero rejected records. Canonical
+  parcel omissions are soft-retired; partial releases preserve prior records.
+- Added the second verified canonical county adapter for Harris. Brazoria, Montgomery, and Waller are
+  intentionally marked blocked until their authoritative source, stable field contract, freshness,
+  terms, or bulk-use path is verified. Added executable Fort Bend contracts for FEMA special flood
+  hazard area, FEMA floodway, and a bounded NWI extract; `coverage_complete` remains false until an
+  acquired release and geographic coverage are independently validated. No missing Houston layer or
+  county is fabricated as complete.
+- Hardened privacy and the service boundary: ownership/taxpayer/grantee/mailing aliases are rejected
+  from acquisition and adapter configs, public raw attributes and owner results stay redacted, the
+  hosted worker strips spoofed identity headers, portfolio partitions use a stable site-specific user
+  ID digest, and public/canonical requests are bounded and protected by an isolate-local abuse
+  throttle; production deployments still require account-level WAF/rate-limit rules for a global
+  quota. Exact owner-data access stays
+  disabled until parcel-specific dataset authorization exists.
+- The every-state plan is explicit: Fort Bend proves the complete package; Houston growth counties
+  prove repeatable local acquisition; broader Texas proves multi-authority operations; each remaining
+  state then plugs adapters into the same source/artifact/parcel/snapshot/layer/metric/evidence/job
+  model. National schema, ingestion formats, vector tiles, and metric definitions already support
+  that sequence. What scales by configuration is implemented; source verification and data operations
+  remain deliberately incremental because public parcel authority is fragmented.
+- Operational truth: this repository contains the application and data pipeline, not a bundled
+  production county database. Real canonical results require a running PostgreSQL/PostGIS service,
+  applied migrations, source artifacts acquired under verified terms/vintages, successful ingestion
+  reports, refreshed parcel metrics, an authorized workspace, and a private Sites tunnel. Until then,
+  the new UI reports canonical setup unavailable and the existing 50-state point screen continues to
+  work through its public adapters.
+- Final validation for this milestone: 39 frontend/Worker/provider test files and 365 tests pass,
+  plus 281 V2 backend/ingestion/security tests with one expected real-PostGIS environment skip.
+  ESLint, Ruff, Ruff formatting, TypeScript/Vite production build, Playwright (2 Chromium flows),
+  architecture checks, seven parsed SQL migrations, locked dependencies, and dependency audits pass.
+  The live provider verifier now constructs 80 external checks; provider outages remain visible and
+  are not converted into successful evidence.
+
 ### 2026-08-12 — V2 canonical foundation, Fort Bend ingestion, and multi-parcel sites
 
 - Preserved the nationwide React/Vite application and added a parallel V2 backend foundation under `v2/`: FastAPI, async SQLAlchemy, PostgreSQL/PostGIS, a 24-table canonical schema, stable LandLens parcel UUIDs, versioned parcel snapshots and identifiers, source artifacts/records/jobs, provenance, parcel relationships, workspaces, multi-parcel sites, evidence, metrics, and versioned score results. The schema is deliberately national; future counties and states plug in through adapters rather than receiving bespoke databases.

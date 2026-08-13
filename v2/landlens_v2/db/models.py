@@ -77,7 +77,20 @@ class SourceDataset(UuidPrimaryKeyMixin, TimestampMixin, Base):
     coverage: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     update_cadence: Mapped[str | None] = mapped_column(String(120))
     limitations: Mapped[str | None] = mapped_column(Text)
+    adapter_identity: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    adapter_identity_fingerprint: Mapped[str | None] = mapped_column(String(64))
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    __table_args__ = (
+        CheckConstraint(
+            "(adapter_identity IS NULL) = (adapter_identity_fingerprint IS NULL)",
+            name="ck_source_dataset_adapter_identity_pair",
+        ),
+        CheckConstraint(
+            "adapter_identity_fingerprint IS NULL "
+            "OR adapter_identity_fingerprint ~ '^[0-9a-f]{64}$'",
+            name="ck_source_dataset_adapter_identity_fingerprint",
+        ),
+    )
 
 
 class SourceArtifact(UuidPrimaryKeyMixin, TimestampMixin, Base):
@@ -135,11 +148,42 @@ class SourceRecord(UuidPrimaryKeyMixin, TimestampMixin, Base):
         UUID(as_uuid=True), ForeignKey("ingestion_job.id", ondelete="RESTRICT"), nullable=False
     )
     source_key: Mapped[str] = mapped_column(Text, nullable=False)
+    bundle_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
     raw_attributes: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     source_geometry: Mapped[Any | None] = mapped_column(Geometry("GEOMETRY", srid=4326))
     __table_args__ = (
-        UniqueConstraint("dataset_id", "artifact_id", "source_key"),
+        UniqueConstraint(
+            "dataset_id",
+            "artifact_id",
+            "source_key",
+            "bundle_fingerprint",
+            name="uq_source_record_artifact_bundle",
+        ),
         Index("ix_source_record_source_key", "dataset_id", "source_key"),
+    )
+
+
+class SourceRecordArtifact(Base):
+    """All artifacts contributing facts to an immutable source record."""
+
+    __tablename__ = "source_record_artifact"
+
+    source_record_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("source_record.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    artifact_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("source_artifact.id", ondelete="RESTRICT"),
+        primary_key=True,
+    )
+    role: Mapped[str] = mapped_column(String(40), primary_key=True)
+    contributed_fields: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    __table_args__ = (
+        CheckConstraint("role IN ('geometry','attributes')"),
+        UniqueConstraint("source_record_id", "role", name="uq_source_record_artifact_role"),
+        Index("ix_source_record_artifact_artifact", "artifact_id"),
     )
 
 
@@ -189,8 +233,20 @@ class ParcelIdentifier(Base):
     )
     parcel: Mapped[Parcel] = relationship(back_populates="identifiers")
     __table_args__ = (
-        UniqueConstraint("namespace", "identifier", "valid_from"),
+        UniqueConstraint(
+            "namespace",
+            "identifier",
+            "valid_from",
+            postgresql_nulls_not_distinct=True,
+        ),
         Index("ix_parcel_identifier_lookup", "namespace", "identifier"),
+        Index(
+            "uq_parcel_identifier_active",
+            "namespace",
+            "identifier",
+            unique=True,
+            postgresql_where=valid_to.is_(None),
+        ),
     )
 
 
@@ -215,6 +271,11 @@ class ParcelSnapshot(UuidPrimaryKeyMixin, TimestampMixin, Base):
     land_use_description: Mapped[str | None] = mapped_column(Text)
     assessed_value: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
     market_value: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
+    land_value: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
+    improvement_value: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
+    appraised_value: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
+    building_count: Mapped[int | None] = mapped_column(Integer)
+    agricultural_exemption: Mapped[bool | None] = mapped_column(Boolean)
     attributes: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     parcel: Mapped[Parcel] = relationship(back_populates="snapshots", foreign_keys=[parcel_id])
     __table_args__ = (
@@ -290,6 +351,7 @@ class Site(UuidPrimaryKeyMixin, TimestampMixin, Base):
     workspace_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("workspace.id", ondelete="CASCADE"), nullable=False
     )
+    client_site_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     name: Mapped[str] = mapped_column(String(240), nullable=False)
     stage: Mapped[str] = mapped_column(String(40), nullable=False, default="screening")
     intended_use: Mapped[str] = mapped_column(String(120), nullable=False, default="residential")
@@ -302,6 +364,7 @@ class Site(UuidPrimaryKeyMixin, TimestampMixin, Base):
     __table_args__ = (
         CheckConstraint("recommendation IS NULL OR recommendation IN ('advance','hold','reject')"),
         CheckConstraint("version > 0"),
+        UniqueConstraint("workspace_id", "client_site_id"),
         Index("ix_site_workspace_updated", "workspace_id", "updated_at"),
     )
 
@@ -341,6 +404,100 @@ class SiteSnapshot(UuidPrimaryKeyMixin, Base):
     calculation_version: Mapped[str] = mapped_column(String(120), nullable=False)
     __table_args__ = (
         Index("ix_site_snapshot_geometry", "combined_geometry", postgresql_using="gist"),
+    )
+
+
+class SpatialLayer(UuidPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "spatial_layer"
+
+    dataset_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("source_dataset.id", ondelete="RESTRICT"), nullable=False
+    )
+    key: Mapped[str] = mapped_column(String(160), nullable=False, unique=True)
+    name: Mapped[str] = mapped_column(String(240), nullable=False)
+    category: Mapped[str] = mapped_column(String(40), nullable=False)
+    metric_key: Mapped[str] = mapped_column(String(160), nullable=False)
+    is_constraint: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    expected_for_residential: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    evidence_class: Mapped[str] = mapped_column(String(40), nullable=False, default="context")
+    effective_date: Mapped[date | None] = mapped_column(Date)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    configuration: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    __table_args__ = (
+        CheckConstraint("category IN ('constraint','road','district','demographic')"),
+        CheckConstraint(
+            "evidence_class IN ('authoritative','confirmed','strong','context',"
+            "'user_provided','unknown')"
+        ),
+    )
+
+
+class SpatialFeature(UuidPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "spatial_feature"
+
+    layer_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("spatial_layer.id", ondelete="CASCADE"), nullable=False
+    )
+    source_record_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("source_record.id", ondelete="SET NULL")
+    )
+    source_key: Mapped[str] = mapped_column(Text, nullable=False)
+    geometry: Mapped[Any] = mapped_column(Geometry("GEOMETRY", srid=4326), nullable=False)
+    attributes: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    __table_args__ = (
+        UniqueConstraint("layer_id", "source_key"),
+        Index("ix_spatial_feature_geometry", "geometry", postgresql_using="gist"),
+    )
+
+
+class AnalysisJob(UuidPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "analysis_job"
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspace.id", ondelete="CASCADE"), nullable=False
+    )
+    site_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("site.id", ondelete="CASCADE"), nullable=False
+    )
+    site_snapshot_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("site_snapshot.id", ondelete="SET NULL")
+    )
+    requested_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    job_type: Mapped[str] = mapped_column(String(40), nullable=False, default="site_enrichment")
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="pending")
+    calculation_version: Mapped[str] = mapped_column(String(120), nullable=False)
+    score_profile_key: Mapped[str | None] = mapped_column(String(120))
+    input_fingerprint: Mapped[str | None] = mapped_column(String(64))
+    input_manifest: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    expected_site_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    result_summary: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    __table_args__ = (
+        CheckConstraint("job_type IN ('site_enrichment','parcel_metric_refresh')"),
+        CheckConstraint("status IN ('pending','running','succeeded','failed','cancelled')"),
+        CheckConstraint("expected_site_version > 0"),
+        Index("ix_analysis_job_site_created", "site_id", "created_at"),
+    )
+
+
+class ParcelMetricRefreshJob(UuidPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "parcel_metric_refresh_job"
+
+    calculation_version: Mapped[str] = mapped_column(String(120), nullable=False)
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="running")
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    layer_keys: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    input_fingerprint: Mapped[str | None] = mapped_column(String(64))
+    input_manifest: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    metric_rows_written: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    error: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    __table_args__ = (
+        CheckConstraint("status IN ('running','succeeded','failed','cancelled')"),
+        Index("ix_parcel_metric_refresh_version", "calculation_version", "started_at"),
     )
 
 
@@ -414,6 +571,24 @@ class ParcelMetric(UuidPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint(
             "num_nonnulls(numeric_value, text_value, json_value, result_geometry) >= 1"
         ),
+    )
+
+
+class ParcelMetricContribution(Base):
+    __tablename__ = "parcel_metric_contribution"
+
+    parcel_metric_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("parcel_metric.id", ondelete="CASCADE"), primary_key=True
+    )
+    source_record_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("source_record.id", ondelete="RESTRICT"), primary_key=True
+    )
+    ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
+    total_contributors: Mapped[int] = mapped_column(Integer, nullable=False)
+    __table_args__ = (
+        CheckConstraint("ordinal > 0 AND ordinal <= 100"),
+        CheckConstraint("total_contributors >= ordinal"),
+        Index("ix_parcel_metric_contribution_record", "source_record_id"),
     )
 
 

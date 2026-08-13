@@ -1,6 +1,7 @@
 import { analyzeSite } from '../lib/scoring'
 import { EMPTY_SITE_INPUTS, type ElectricService, type IntendedUse, type LegalAccess, type SavedSite, type SiteInputs, type WastewaterPath, type WaterPath } from '../types/site'
 import { jurisdictionSetbackStandards } from './jurisdictions/setbackStandards'
+import { analysisForParcelAssembly, parcelsOfSite } from '../lib/siteParcels'
 import { fetchOfficialSiteData } from './officialDataProvider'
 import { fetchParcelOverlays, recomputeSetbackAndNetDevelopable } from './parcelOverlayProvider'
 import { fetchParcelAt, formatParcelAcres } from './parcelProvider'
@@ -203,19 +204,29 @@ export async function rescreenSavedSite(saved: SavedSite, signal?: AbortSignal):
   if (overlays && parcel.status === 'found' && parcel.boundary) {
     overlays = recomputeSetbackAndNetDevelopable(overlays, parcel.boundary, saved.inputs.intendedUse, coordinates, jurisdictionSetbackStandards(jurisdiction))
   }
-  const analysis = analyzeSite(coordinates, saved.inputs, official, parcel.status === 'found', overlays, hazards, parcel)
+  const savedParcels = parcelsOfSite(saved)
+  const currentSnapshot = parcel.status === 'found' && parcel.id
+    ? { id: parcel.id, acres: parcel.acres, acreageKind: parcel.acreageKind, facts: parcel.facts, provenance: parcel.provenance, coordinates, boundary: parcel.boundary }
+    : undefined
+  const preserveCanonicalSite = savedParcels.length > 1 || Boolean(saved.assemblyEnrichment)
+  const parcels = preserveCanonicalSite ? savedParcels : currentSnapshot ? [currentSnapshot] : savedParcels
+  const analysis = analysisForParcelAssembly(
+    analyzeSite(coordinates, saved.inputs, official, parcel.status === 'found', overlays, hazards, parcel),
+    parcels.length,
+    saved.assemblyEnrichment,
+    { intendedUse: saved.inputs.intendedUse, siteVersion: saved.v2Binding?.siteVersion },
+  )
   return {
     ...saved,
     analysis,
-    screeningArea: parcel.status === 'found' && parcel.boundary
+    screeningArea: parcels.length > 1 ? saved.screeningArea : parcel.status === 'found' && parcel.boundary
       ? { kind: 'parcel', provider: parcel.provenance?.source, boundary: parcel.boundary }
       : saved.screeningArea,
-    parcel: parcel.status === 'found' && parcel.id
-      ? { id: parcel.id, acres: parcel.acres, acreageKind: parcel.acreageKind, facts: parcel.facts, provenance: parcel.provenance }
-      : saved.parcel,
+    parcels,
+    parcel: parcels[0] ?? saved.parcel,
     authority: official.authority.available ? official.authority.value : saved.authority,
     jurisdiction: jurisdiction ?? saved.jurisdiction,
-    buildableEnvelope: overlays?.buildableEnvelope.available && overlays.buildableEnvelope.value
+    buildableEnvelope: parcels.length > 1 ? undefined : overlays?.buildableEnvelope.available && overlays.buildableEnvelope.value
       ? { ...overlays.buildableEnvelope.value, provenance: overlays.buildableEnvelope.provenance }
       : saved.buildableEnvelope,
     updatedAt: new Date().toISOString(),
