@@ -40,12 +40,13 @@ interface CanonicalParcelResponse {
   market_value?: string | number | null
   attributes?: Record<string, unknown>
   provenance?: {
-    dataset_name?: string
-    publisher?: string
-    source_url?: string
-    effective_date?: string | null
-    artifact_checksum_sha256?: string
-    limitations?: string | null
+    dataset_name?: unknown
+    publisher?: unknown
+    source_url?: unknown
+    effective_date?: unknown
+    artifact_checksum_sha256?: unknown
+    limitations?: unknown
+    artifacts?: unknown
   }
 }
 
@@ -74,9 +75,100 @@ interface ParcelAdapter {
 
 const APPROXIMATE_BOUNDARY_NOTE = 'Compiled tax/GIS parcel geometry is approximate, may be incomplete, and is not a boundary survey. Verify with the local assessor and a licensed surveyor.'
 const PARTIAL_STATE_NOTE = 'This public statewide compilation depends on participating local jurisdictions and may contain gaps or records from different dates. Geometry is approximate and is not a boundary survey.'
+const CANONICAL_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+const SHA256_PATTERN = /^[0-9a-f]{64}$/i
+const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
+const MAX_CANONICAL_ARTIFACTS = 8
+const MAX_CONTRIBUTED_FIELDS = 100
+const MAX_CONTRIBUTED_FIELD_LENGTH = 160
 
 function source(source: string, sourceUrl: string, vintage: string, coverageNote = APPROXIMATE_BOUNDARY_NOTE): DataProvenance {
   return { source, sourceUrl, vintage, coverageNote }
+}
+
+function boundedText(value: unknown, maximum: number): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const normalized = value.trim()
+  return normalized && normalized.length <= maximum ? normalized : undefined
+}
+
+function isoDate(value: unknown): string | undefined {
+  const candidate = boundedText(value, 10)
+  if (!candidate || !ISO_DATE_PATTERN.test(candidate)) return undefined
+  const parsed = new Date(`${candidate}T00:00:00.000Z`)
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === candidate ? candidate : undefined
+}
+
+function hasControlCharacters(value: string): boolean {
+  return Array.from(value).some((character) => {
+    const code = character.charCodeAt(0)
+    return code < 32 || code === 127
+  })
+}
+
+/** Keep links limited to public HTTP(S) dataset pages. Checksums and dates are
+ * still useful when a source sends a private or malformed URI, but that URI is
+ * never made clickable or persisted in the normalized artifact projection. */
+function publicDatasetUrl(value: unknown): string | undefined {
+  const candidate = boundedText(value, 2_048)
+  if (!candidate) return undefined
+  try {
+    const parsed = new URL(candidate)
+    if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) return undefined
+    const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+    if (!hostname || hostname === 'localhost' || hostname.endsWith('.localhost') || hostname.endsWith('.local') || hostname.endsWith('.internal') || hostname.endsWith('.lan') || hostname.endsWith('.test') || hostname.endsWith('.invalid')) return undefined
+    // Literal IPv6 addresses are uncommon for dataset landing pages and are
+    // deliberately omitted rather than risk linking a loopback, link-local,
+    // unique-local, or IPv4-mapped internal address.
+    if (hostname.includes(':')) return undefined
+    const ipv4 = hostname.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)?.slice(1).map(Number)
+    if (ipv4) {
+      if (ipv4.some((part) => part > 255)) return undefined
+      const [a, b] = ipv4
+      if (a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 198 && (b === 18 || b === 19))) return undefined
+    }
+    return parsed.href
+  } catch {
+    return undefined
+  }
+}
+
+function canonicalProvenanceArtifacts(value: unknown): NonNullable<DataProvenance['artifacts']> {
+  if (!Array.isArray(value)) return []
+  const artifacts: NonNullable<DataProvenance['artifacts']> = []
+  const seen = new Set<string>()
+  for (const candidate of value.slice(0, MAX_CANONICAL_ARTIFACTS)) {
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) continue
+    const raw = candidate as Record<string, unknown>
+    if (raw.role !== 'geometry' && raw.role !== 'attributes') continue
+    const checksum = boundedText(raw.artifact_checksum_sha256, 64)
+    if (!checksum || !SHA256_PATTERN.test(checksum)) continue
+    if (!Array.isArray(raw.contributed_fields) || raw.contributed_fields.length > MAX_CONTRIBUTED_FIELDS) continue
+    const fields: string[] = []
+    let invalidField = false
+    for (const field of raw.contributed_fields) {
+      const normalized = boundedText(field, MAX_CONTRIBUTED_FIELD_LENGTH)
+      if (!normalized || hasControlCharacters(normalized)) {
+        invalidField = true
+        break
+      }
+      if (!fields.includes(normalized)) fields.push(normalized)
+    }
+    if (invalidField) continue
+    const effectiveDate = raw.effective_date === null || raw.effective_date === undefined ? undefined : isoDate(raw.effective_date)
+    if (raw.effective_date !== null && raw.effective_date !== undefined && !effectiveDate) continue
+    const key = `${raw.role}:${checksum.toLowerCase()}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    artifacts.push({
+      role: raw.role,
+      sourceUrl: publicDatasetUrl(raw.source_url),
+      effectiveDate,
+      checksumSha256: checksum.toLowerCase(),
+      contributedFields: fields,
+    })
+  }
+  return artifacts
 }
 
 function adapter(
@@ -196,7 +288,7 @@ const parcelAdapters: ParcelAdapter[] = [
   ),
   adapter(
     'fort-bend-county-parcels', 'TX',
-    'https://gisweb.fortbendcountytx.gov/arcgis/rest/services/InteractiveMap/Parcels/FeatureServer/1',
+    'https://gisportal.fortbendcountytx.gov/arcgis/rest/services/InteractiveMap/Parcels_Public/FeatureServer/1',
     {
       ids: ['UID', 'CADReferenceNumber', 'PropertyNumber'],
       names: ['Situs', 'Legal'],
@@ -217,7 +309,7 @@ const parcelAdapters: ParcelAdapter[] = [
     },
     source(
       'Fort Bend County CAD parcel service',
-      'https://gisweb.fortbendcountytx.gov/arcgis/rest/services/InteractiveMap/Parcels/FeatureServer/1',
+      'https://gisportal.fortbendcountytx.gov/arcgis/rest/services/InteractiveMap/Parcels_Public/FeatureServer/1',
       'Biannual Fort Bend County CAD publication',
       'Fort Bend County CAD parcel geometry and appraisal attributes are public screening data, not a boundary survey, title record, or current ownership verification.',
     ),
@@ -352,9 +444,9 @@ const parcelAdapters: ParcelAdapter[] = [
   adapter('west-virginia-parcels', 'WV', 'https://services.wvgis.wvu.edu/arcgis/rest/services/Planning_Cadastre/WV_Parcels/MapServer/0',
     { ids: ['CleanParcelID', 'GISPID', 'ROOTID'], names: ['FullPhysicalAddress'], mappedAcres: ['Acres_C'] },
     source('West Virginia County Assessor Parcel Service', 'https://services.wvgis.wvu.edu/arcgis/rest/services/Planning_Cadastre/WV_Parcels/MapServer/0', 'Tax Year 2023 statewide parcel service', PARTIAL_STATE_NOTE)),
-  adapter('wisconsin-statewide-parcels', 'WI', 'https://services3.arcgis.com/n6uYoouQZW75n5WI/arcgis/rest/services/Wisconsin_Statewide_Parcels/FeatureServer/0',
+  adapter('wisconsin-statewide-parcels', 'WI', 'https://services3.arcgis.com/n6uYoouQZW75n5WI/arcgis/rest/services/Wisconsin_Statewide_Parcels_DB/FeatureServer/0',
     { ids: ['STATEID', 'PARCELID', 'TAXPARCELID'], names: ['SITEADRESS_STAND', 'SITEADRESS', 'LANDMARKNAME'], assessorAcres: ['ASSDACRES', 'DEEDACRES'], mappedAcres: ['GISACRES'], vintage: ['TAXROLLYEAR', 'PARCELDATE', 'LOADDATE'] },
-    source('Wisconsin Statewide Parcel Map Database V11', 'https://services3.arcgis.com/n6uYoouQZW75n5WI/arcgis/rest/services/Wisconsin_Statewide_Parcels/FeatureServer/0', 'V11 / 2025 statewide parcel release', PARTIAL_STATE_NOTE)),
+    source('Wisconsin Statewide Parcel Map Database V12', 'https://services3.arcgis.com/n6uYoouQZW75n5WI/arcgis/rest/services/Wisconsin_Statewide_Parcels_DB/FeatureServer/0', 'V12 / 2026 statewide parcel release', PARTIAL_STATE_NOTE)),
 
   // ─── County-level and additional statewide adapters (Phases 13–14) ────
 
@@ -434,9 +526,9 @@ const parcelAdapters: ParcelAdapter[] = [
     { bounds: { south: 39.75, west: -76.05, north: 40.25, east: -75.30 } }),
 
   // Pennsylvania — York County
-  adapter('pennsylvania-york-county-parcels', 'PA', 'https://arcweb1.ycpc.org/server/rest/services/OPEN_DATA/Parcels/MapServer/0',
+  adapter('pennsylvania-york-county-parcels', 'PA', 'https://arcweb1.ycpc.org/server/rest/services/OPEN_DATA/Parcels/FeatureServer/0',
     { ids: ['PIDN', 'PARCEL', 'PARCEL_MAJOR', 'PARCEL_MINOR'], names: ['PROPADR', 'DISTRICT', 'BLOCK'], assessorAcres: ['ACRES'] },
-    source('York County Pennsylvania Planning Commission parcels', 'https://arcweb1.ycpc.org/server/rest/services/OPEN_DATA/Parcels/MapServer/0', 'Live York County parcel service', PARTIAL_STATE_NOTE),
+    source('York County Pennsylvania Planning Commission parcels', 'https://arcweb1.ycpc.org/server/rest/services/OPEN_DATA/Parcels/FeatureServer/0', 'Live York County parcel service', PARTIAL_STATE_NOTE),
     { bounds: { south: 39.70, west: -77.30, north: 40.20, east: -76.50 } }),
 
   // Rhode Island — statewide tax parcels (RIGIS)
@@ -536,6 +628,63 @@ export function calculateParcelAreaAcres(boundary: NonNullable<ScreeningArea['bo
   return Number.isFinite(acres) && acres > 0 ? acres : undefined
 }
 
+function validCanonicalBoundary(value: unknown): value is NonNullable<ScreeningArea['boundary']> {
+  if (!value || typeof value !== 'object') return false
+  const boundary = value as { type?: unknown; coordinates?: unknown }
+  const position = (candidate: unknown) => Array.isArray(candidate) && candidate.length >= 2 &&
+    typeof candidate[0] === 'number' && Number.isFinite(candidate[0]) && candidate[0] >= -180 && candidate[0] <= 180 &&
+    typeof candidate[1] === 'number' && Number.isFinite(candidate[1]) && candidate[1] >= -90 && candidate[1] <= 90
+  const ring = (candidate: unknown) => Array.isArray(candidate) && candidate.length >= 4 && candidate.every(position)
+  const polygon = (candidate: unknown) => Array.isArray(candidate) && candidate.length >= 1 && candidate.every(ring)
+  if (boundary.type === 'Polygon') return polygon(boundary.coordinates)
+  return boundary.type === 'MultiPolygon' && Array.isArray(boundary.coordinates) && boundary.coordinates.length >= 1 && boundary.coordinates.every(polygon)
+}
+
+function canonicalParcelSelection(parcel: CanonicalParcelResponse, message: string): ParcelSelection | undefined {
+  if (!CANONICAL_UUID_PATTERN.test(parcel.id) || !/^[A-Z]{2}$/.test(parcel.state_code) || !/^\d{5}$/.test(parcel.county_fips) || !validCanonicalBoundary(parcel.geometry)) return undefined
+  const appraisalAcres = Number(parcel.appraisal_acres)
+  const gisAcres = Number(parcel.gis_acres)
+  const acres = Number.isFinite(appraisalAcres) && appraisalAcres > 0
+    ? appraisalAcres
+    : Number.isFinite(gisAcres) && gisAcres > 0 ? gisAcres : calculateParcelAreaAcres(parcel.geometry)
+  const artifacts = canonicalProvenanceArtifacts(parcel.provenance?.artifacts)
+  const legacyChecksum = boundedText(parcel.provenance?.artifact_checksum_sha256, 64)
+  const lineageNotes = artifacts.map((artifact) => {
+    const displayedFields = artifact.contributedFields.slice(0, 12)
+    const fields = displayedFields.length ? ` Contributed fields: ${displayedFields.join(', ')}${artifact.contributedFields.length > displayedFields.length ? ` (+${artifact.contributedFields.length - displayedFields.length} more)` : ''}.` : ''
+    return `${artifact.role === 'geometry' ? 'Geometry' : 'Attributes'} artifact${artifact.effectiveDate ? ` effective ${artifact.effectiveDate}` : ''} SHA-256: ${artifact.checksumSha256}.${fields}`
+  })
+  if (!artifacts.length && legacyChecksum && SHA256_PATTERN.test(legacyChecksum)) lineageNotes.push(`Imported artifact SHA-256: ${legacyChecksum.toLowerCase()}.`)
+  const provenance: DataProvenance = {
+    source: boundedText(parcel.provenance?.dataset_name, 500) || boundedText(parcel.provenance?.publisher, 500) || 'LandLens V2 canonical parcel database',
+    sourceUrl: publicDatasetUrl(parcel.provenance?.source_url) || new URL('/api/v2', window.location.origin).href,
+    vintage: isoDate(parcel.effective_date) || isoDate(parcel.provenance?.effective_date),
+    coverageNote: [
+      boundedText(parcel.provenance?.limitations, 2_000),
+      ...lineageNotes,
+    ].filter(Boolean).join(' '),
+    artifacts: artifacts.length ? artifacts : undefined,
+  }
+  return {
+    status: 'found', message,
+    id: parcel.id,
+    name: parcel.situs_address || `Parcel ${parcel.id.slice(0, 8)}`,
+    acres,
+    acreageKind: Number.isFinite(appraisalAcres) && appraisalAcres > 0 ? 'assessor' : acres ? 'mapped' : undefined,
+    boundary: parcel.geometry,
+    provenance,
+    facts: {
+      situsAddress: parcel.situs_address || undefined,
+      county: parcel.county_fips,
+      propertyUseCode: parcel.land_use_code || undefined,
+      propertyUseDescription: parcel.land_use_description || undefined,
+      legalDescription: parcel.legal_description || undefined,
+      assessedTotalValue: Number(parcel.assessed_value) || undefined,
+      marketValue: Number(parcel.market_value) || undefined,
+    },
+  }
+}
+
 function includesPoint(candidate: ParcelAdapter, coordinates: Coordinates) {
   const bounds = candidate.bounds
   return !bounds || (coordinates.lat >= bounds.south && coordinates.lat <= bounds.north
@@ -620,54 +769,61 @@ async function queryAdapter(candidate: ParcelAdapter, coordinates: Coordinates, 
  */
 async function queryCanonicalParcel(coordinates: Coordinates, signal?: AbortSignal): Promise<ParcelSelection | undefined> {
   const configured = (import.meta.env.VITE_V2_API_URL as string | undefined)?.trim().replace(/\/$/, '')
-  if (!configured) return undefined
+  // An explicit origin is useful for local development and separately hosted
+  // APIs. In the hosted product, the same path is also a capability probe for
+  // the authenticated private V2 bridge; a fast 503 simply falls through to
+  // the existing nationwide public-adapter network.
+  const canonicalBase = configured || ''
   const params = new URLSearchParams({ lat: String(coordinates.lat), lng: String(coordinates.lng) })
   const controller = new AbortController()
   const abort = () => controller.abort()
   const timeout = window.setTimeout(() => controller.abort(), 8_000)
   signal?.addEventListener('abort', abort, { once: true })
   try {
-    const response = await fetch(`${configured}/api/v2/parcels/at?${params}`, { signal: controller.signal })
+    const response = await fetch(`${canonicalBase}/api/v2/parcels/at?${params}`, {
+      signal: controller.signal,
+      credentials: 'same-origin',
+    })
     if (response.status === 404) return undefined
     if (!response.ok) return undefined
-    const parcel = await response.json() as CanonicalParcelResponse
-    if (!parcel.id || !parcel.geometry || (parcel.geometry.type !== 'Polygon' && parcel.geometry.type !== 'MultiPolygon')) return undefined
-    const appraisalAcres = Number(parcel.appraisal_acres)
-    const gisAcres = Number(parcel.gis_acres)
-    const acres = Number.isFinite(appraisalAcres) && appraisalAcres > 0
-      ? appraisalAcres
-      : Number.isFinite(gisAcres) && gisAcres > 0 ? gisAcres : calculateParcelAreaAcres(parcel.geometry)
-    const provenance: DataProvenance = {
-      source: parcel.provenance?.dataset_name || parcel.provenance?.publisher || 'LandLens V2 canonical parcel database',
-      sourceUrl: parcel.provenance?.source_url || configured,
-      vintage: parcel.effective_date || parcel.provenance?.effective_date || undefined,
-      coverageNote: [
-        parcel.provenance?.limitations,
-        parcel.provenance?.artifact_checksum_sha256 ? `Imported artifact SHA-256: ${parcel.provenance.artifact_checksum_sha256}` : undefined,
-      ].filter(Boolean).join(' '),
-    }
-    return {
-      status: 'found',
-      message: 'Versioned canonical parcel matched at the selected point.',
-      id: parcel.id,
-      name: parcel.situs_address || `Parcel ${parcel.id.slice(0, 8)}`,
-      acres,
-      acreageKind: Number.isFinite(appraisalAcres) && appraisalAcres > 0 ? 'assessor' : acres ? 'mapped' : undefined,
-      boundary: parcel.geometry,
-      provenance,
-      facts: {
-        situsAddress: parcel.situs_address || undefined,
-        county: parcel.county_fips,
-        propertyUseCode: parcel.land_use_code || undefined,
-        propertyUseDescription: parcel.land_use_description || undefined,
-        legalDescription: parcel.legal_description || undefined,
-        assessedTotalValue: Number(parcel.assessed_value) || undefined,
-        marketValue: Number(parcel.market_value) || undefined,
-      },
-    }
+    return canonicalParcelSelection(await response.json() as CanonicalParcelResponse, 'Versioned canonical parcel matched at the selected point.')
   } catch (error) {
     if (signal?.aborted) throw error
     return undefined
+  } finally {
+    window.clearTimeout(timeout)
+    signal?.removeEventListener('abort', abort)
+  }
+}
+
+/**
+ * Hydrates one exact canonical UUID selected by the countywide screener. This
+ * deliberately has no point-lookup fallback because overlapping appraisal
+ * accounts can share the same centroid or polygon.
+ */
+export async function fetchCanonicalParcelById(parcelId: string, signal?: AbortSignal): Promise<ParcelSelection> {
+  if (!CANONICAL_UUID_PATTERN.test(parcelId)) throw new Error('The selected canonical parcel ID is invalid.')
+  const configured = (import.meta.env.VITE_V2_API_URL as string | undefined)?.trim().replace(/\/$/, '')
+  const controller = new AbortController()
+  const abort = () => controller.abort()
+  const timeout = window.setTimeout(() => controller.abort(), 8_000)
+  signal?.addEventListener('abort', abort, { once: true })
+  try {
+    const response = await fetch(`${configured || ''}/api/v2/parcels/${encodeURIComponent(parcelId)}`, {
+      signal: controller.signal,
+      credentials: 'same-origin',
+    })
+    if (response.status === 404) throw new Error('The selected canonical parcel is no longer available. No nearby parcel was substituted.')
+    if (!response.ok) throw new Error(`The exact canonical parcel could not be opened (service returned ${response.status}).`)
+    const parcel = await response.json() as CanonicalParcelResponse
+    if (typeof parcel.id !== 'string' || parcel.id.toLowerCase() !== parcelId.toLowerCase()) throw new Error('The canonical service returned a different parcel than the screener selection.')
+    const selection = canonicalParcelSelection(parcel, 'Exact canonical parcel opened from the countywide screener.')
+    if (!selection) throw new Error('The selected canonical parcel returned invalid identity or boundary data and was not opened.')
+    return selection
+  } catch (error) {
+    if (signal?.aborted) throw error
+    if (error instanceof Error && error.name === 'AbortError') throw new Error('The exact canonical parcel request timed out. No nearby parcel was substituted.', { cause: error })
+    throw error
   } finally {
     window.clearTimeout(timeout)
     signal?.removeEventListener('abort', abort)

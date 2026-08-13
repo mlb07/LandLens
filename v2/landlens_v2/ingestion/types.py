@@ -50,7 +50,12 @@ class NormalizedParcel:
     market_value: Decimal | None
     appraised_value: Decimal | None
     assessed_value: Decimal | None
+    land_value: Decimal | None
+    improvement_value: Decimal | None
+    building_count: int | None
+    agricultural_exemption: bool | None
     raw_attributes: Mapping[str, Any]
+    attribute_contributed_fields: tuple[str, ...]
     geometry_was_repaired: bool
     source_crs: str
 

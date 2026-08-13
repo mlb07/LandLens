@@ -44,4 +44,29 @@ describe('ParcelFactsPanel', () => {
     expect(screen.queryByText('Official parcel facts')).not.toBeInTheDocument()
     expect(screen.getByText('C2')).toBeInTheDocument()
   })
+
+  it('renders role-labeled canonical artifact checksums, dates, fields, and public links', () => {
+    render(<ParcelFactsPanel facts={{ marketValue: 1_000_000 }} provenance={{
+      source: 'County certified parcels', sourceUrl: 'https://county.example.gov', vintage: '2025-01-01',
+      artifacts: [
+        { role: 'geometry', sourceUrl: 'https://gis.example.gov/release', effectiveDate: '2025-01-01', checksumSha256: 'a'.repeat(64), contributedFields: ['geometry', 'gis_acres'] },
+        { role: 'attributes', effectiveDate: '2025-02-01', checksumSha256: 'b'.repeat(64), contributedFields: ['TotalValue'] },
+      ],
+    }} />)
+
+    expect(screen.getByText('Geometry artifact')).toBeInTheDocument()
+    expect(screen.getByText('Attributes artifact')).toBeInTheDocument()
+    expect(screen.getByText(`SHA-256 ${'a'.repeat(64)}`)).toBeInTheDocument()
+    expect(screen.getByText('Effective 2025-02-01')).toBeInTheDocument()
+    expect(screen.getByText('Contributed fields: geometry, gis_acres')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Open geometry artifact public source' })).toHaveAttribute('href', 'https://gis.example.gov/release')
+  })
+
+  it('can display canonical lineage even when no normalized fact fields are present', () => {
+    render(<ParcelFactsPanel provenance={{ source: 'County parcels', sourceUrl: '', artifacts: [
+      { role: 'geometry', checksumSha256: 'c'.repeat(64), contributedFields: ['geometry'] },
+    ] }} />)
+    expect(screen.getByText('Official parcel provenance')).toBeInTheDocument()
+    expect(screen.getByText('Geometry artifact')).toBeInTheDocument()
+  })
 })

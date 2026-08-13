@@ -39,6 +39,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=Decimal("1"),
         help="Fail and roll back when rejected geometry records exceed this fraction (0–1)",
     )
+    parser.add_argument(
+        "--complete-snapshot",
+        action="store_true",
+        help=(
+            "Assert a complete replacement county release; after a zero-rejection load, "
+            "soft-retire active source parcels omitted from it. Off by default."
+        ),
+    )
     return parser
 
 
@@ -47,9 +55,7 @@ async def _run(args: argparse.Namespace) -> None:
 
     adapter = load_county_adapter(args.adapter)
     async with get_session_factory()() as session:
-        report = await IngestionPipeline(
-            adapter, SqlAlchemyIngestionRepository(session)
-        ).run(
+        report = await IngestionPipeline(adapter, SqlAlchemyIngestionRepository(session)).run(
             IngestionRequest(
                 geometry_path=args.geometry,
                 effective_date=args.effective_date,
@@ -61,6 +67,7 @@ async def _run(args: argparse.Namespace) -> None:
                 geometry_layer=args.geometry_layer,
                 attributes_layer=args.attributes_layer,
                 maximum_rejection_rate=args.maximum_rejection_rate,
+                complete_snapshot=args.complete_snapshot,
             )
         )
     report.write_json(args.report)

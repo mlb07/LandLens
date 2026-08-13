@@ -46,6 +46,7 @@ def get_session_factory() -> async_sessionmaker[AsyncSession]:
         get_settings().database_url,
         pool_pre_ping=True,
         pool_recycle=1800,
+        connect_args={"server_settings": {"statement_timeout": "30000", "lock_timeout": "5000"}},
     )
     return async_sessionmaker(engine, expire_on_commit=False)
 

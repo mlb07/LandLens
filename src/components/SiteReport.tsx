@@ -4,12 +4,12 @@ import L from 'leaflet'
 import { GeoJSON, MapContainer, Marker, TileLayer, useMap } from 'react-leaflet'
 import { getStateDefinition } from '../data/states'
 import { computePriceEconomics, formatRatio, formatUsd } from '../lib/valuation'
-import type { HardGate, SavedSite, ScreeningArea } from '../types/site'
-import { ParcelFactsPanel } from './ParcelFactsPanel'
+import type { HardGate, SavedSite, ScreeningArea, V2AssemblyEnrichment } from '../types/site'
+import { ParcelArtifactLineage, ParcelFactsPanel } from './ParcelFactsPanel'
 import { JurisdictionPanel } from './JurisdictionPanel'
 import { getJurisdictionProposedUseDefinition } from '../data/jurisdictions/registry'
 import { NationalContextPanel } from './NationalContextPanel'
-import { parcelsOfSite, summarizeParcels } from '../lib/siteParcels'
+import { assemblyScreenDepthDescription, completeAssemblyEnrichmentOfSite, parcelsOfSite, summarizeParcels } from '../lib/siteParcels'
 
 const reportIcon = L.divIcon({ className: 'landlens-marker-wrap', html: '<div class="landlens-marker"><span></span></div>', iconSize: [38, 46], iconAnchor: [19, 43] })
 
@@ -46,6 +46,7 @@ export function SiteReport({ site, onBack }: { site: SavedSite; onBack: () => vo
   const state = getStateDefinition(site.stateCode)
   const parcels = parcelsOfSite(site)
   const assemblySummary = summarizeParcels(parcels)
+  const assemblyEnrichment = completeAssemblyEnrichmentOfSite(site)
   const parcelBoundaries = parcels.flatMap((parcel) => parcel.boundary ? [parcel.boundary] : [])
   const legacyBoundary = site.screeningArea?.kind === 'parcel' ? site.screeningArea.boundary : undefined
   if (!parcelBoundaries.length && legacyBoundary) parcelBoundaries.push(legacyBoundary)
@@ -57,7 +58,8 @@ export function SiteReport({ site, onBack }: { site: SavedSite; onBack: () => vo
     ? { type: 'Feature' as const, properties: {}, geometry: site.buildableEnvelope.geometry }
     : undefined
   const triggeredGates = analysis.hardGates.filter((gate) => gate.triggered)
-  const hasParcelFacts = Boolean(parcels[0]?.facts)
+  const hasParcelFacts = parcels.some((parcel) => Boolean(parcel.facts || parcel.provenance))
+  const additionalParcelProvenance = parcels.slice(1).filter((parcel) => Boolean(parcel.provenance))
   const hasJurisdiction = Boolean(site.jurisdiction || site.authority)
   const hasNationalContext = Boolean(analysis.nationalContext?.length)
   const proposedUseDefinition = getJurisdictionProposedUseDefinition(site.jurisdiction, inputs.proposedUse)
@@ -115,10 +117,11 @@ export function SiteReport({ site, onBack }: { site: SavedSite; onBack: () => vo
         )}
         <section className="report-executive">
           <div><span>Recommendation</span><strong>{analysis.verdict}</strong><p>{analysis.gatedToManual ? 'Resolve the hard-gate evidence before comparison.' : analysis.redFlags[0] ?? 'No mapped red flag returned; this is not site clearance.'}</p></div>
-          <div><span>Screen depth</span><strong>{assemblySummary.count > 1 ? `${assemblySummary.count}-parcel assembly` : site.buildableEnvelope ? 'Parcel-wide' : 'Point screen'}</strong><p>{assemblySummary.count > 1 ? 'Assembly membership and summed acreage are saved. A geometric union and assembly-wide constraint overlay have not been calculated.' : site.buildableEnvelope ? `${site.buildableEnvelope.adjustedNetAcres.toFixed(2)} screened net acres from ${inputs.acres || 'unknown'} gross acres.` : 'A parcel-wide constraint screen was not saved.'}</p></div>
+          <div><span>Screen depth</span><strong>{assemblySummary.count > 1 ? `${assemblySummary.count}-parcel assembly` : site.buildableEnvelope ? 'Parcel-wide' : 'Point screen'}</strong><p>{assemblySummary.count > 1 ? assemblyScreenDepthDescription(site) : site.buildableEnvelope ? `${site.buildableEnvelope.adjustedNetAcres.toFixed(2)} screened net acres from ${inputs.acres || 'unknown'} gross acres.` : 'A parcel-wide constraint screen was not saved.'}</p></div>
           <div><span>Data completeness</span><strong>{analysis.confidence}%</strong><p>{analysis.scoredWeight}% of weighted categories have usable evidence.</p></div>
           <div><span>First next action</span><strong>Diligence priority</strong><p>{analysis.nextSteps[0] ?? 'Confirm the public-source findings with the controlling professionals and agencies.'}</p></div>
         </section>
+        {assemblyEnrichment && <AssemblyEnrichmentReport enrichment={assemblyEnrichment} />}
         <section className="report-section">
           <div className="report-section-title"><span>01</span><div><h2>Score breakdown</h2><p>Each category contributes its listed weight to the final score. Unscored categories had no verified source.</p></div></div>
           <div className="report-metrics">
@@ -148,8 +151,12 @@ export function SiteReport({ site, onBack }: { site: SavedSite; onBack: () => vo
         )}
         {hasParcelFacts && (
           <section className="report-section report-parcel-facts">
-            <div className="report-section-title"><span>{parcelNumber}</span><div><h2>Official parcel facts</h2><p>Normalized public assessor and cadastral attributes saved with this screening.</p></div></div>
+            <div className="report-section-title"><span>{parcelNumber}</span><div><h2>Official parcel facts &amp; lineage</h2><p>Normalized public assessor/cadastral attributes and their bounded, immutable source-artifact lineage saved with this screening.</p></div></div>
             <ParcelFactsPanel facts={parcels[0]?.facts} provenance={parcels[0]?.provenance} showHeading={false} />
+            {additionalParcelProvenance.length > 0 && <div className="report-additional-parcel-lineage">
+              {additionalParcelProvenance.slice(0, 9).map((parcel) => <div key={parcel.id}><h3>Parcel {parcel.id}</h3><p>Source: {parcel.provenance?.source}{parcel.provenance?.vintage ? ` · ${parcel.provenance.vintage}` : ''}</p><ParcelArtifactLineage provenance={parcel.provenance} /></div>)}
+              {additionalParcelProvenance.length > 9 && <p>{additionalParcelProvenance.length - 9} additional parcel provenance records are preserved in the CSV, GeoJSON, and portfolio backup exports.</p>}
+            </div>}
           </section>
         )}
         <section className="report-section report-site-facts">
@@ -173,6 +180,27 @@ export function SiteReport({ site, onBack }: { site: SavedSite; onBack: () => vo
       </article>
     </main>
   )
+}
+
+function valueLabel(value: unknown): string {
+  if (value === null || value === undefined || value === '') return 'Not published'
+  if (typeof value === 'number') return value.toLocaleString(undefined, { maximumFractionDigits: 2 })
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No'
+  if (typeof value === 'string') return value
+  return JSON.stringify(value)
+}
+
+function AssemblyEnrichmentReport({ enrichment }: { enrichment: V2AssemblyEnrichment }) {
+  return <section className="report-section report-v2-enrichment">
+    <div className="report-section-title"><span>V2</span><div><h2>Canonical complete-site enrichment</h2><p>Calculated for all {enrichment.summary.parcelCount} parcels in canonical site snapshot {enrichment.siteSnapshotId}, site version {enrichment.siteVersion}, using the {enrichment.intendedUse} profile. Dataset completeness is separate from site coverage.</p></div></div>
+    <div className="report-v2-summary"><div><span>Gross GIS acres</span><strong>{valueLabel(enrichment.summary.grossGisAcres)}</strong></div><div><span>Appraisal acres</span><strong>{valueLabel(enrichment.summary.appraisalAcres)}</strong></div><div><span>Ownership count</span><strong>{valueLabel(enrichment.summary.ownershipCount)}</strong></div><div><span>Unique constraints</span><strong>{valueLabel(enrichment.summary.uniqueConstraintAcres)}</strong></div><div><span>Mapped unconstrained</span><strong>{valueLabel(enrichment.summary.mappedUnconstrainedAcres)}</strong></div><div><span>Evidence completeness</span><strong>{Math.round(enrichment.summary.dataCompleteness)}%</strong></div><div><span>Contiguity</span><strong>{enrichment.summary.isContiguous === null ? 'Not determined' : enrichment.summary.isContiguous ? 'Contiguous' : 'Noncontiguous'}</strong></div></div>
+    <h3>Professional score components</h3>
+    <div className="report-v2-components">{enrichment.score.components.map((component, index) => <div key={`${component.key ?? component.category ?? 'component'}-${index}`}><span>{component.label ?? component.category?.replaceAll('_', ' ') ?? component.key?.replaceAll('_', ' ') ?? `Component ${index + 1}`}</span><strong>{component.score === null || component.score === undefined ? '—' : `${component.score}/100`}{component.weight !== null && component.weight !== undefined ? ` · ${component.weight}% weight` : ''}</strong><p>{component.explanation ?? 'No component explanation published.'}</p>{component.metricReferences && component.metricReferences.length > 0 && <small>Metric references: {valueLabel(component.metricReferences)}</small>}</div>)}</div>
+    <div className="report-v2-decisions"><div><h3>Red flags</h3>{enrichment.score.redFlags.length ? <ul>{enrichment.score.redFlags.map((item) => <li key={item}>{item}</li>)}</ul> : <p>No red flags were returned by this profile; that is not site clearance.</p>}</div><div><h3>Open questions</h3>{enrichment.score.openQuestions.length ? <ul>{enrichment.score.openQuestions.map((item) => <li key={item}>{item}</li>)}</ul> : <p>No open questions were published.</p>}</div></div>
+    {enrichment.metrics.length > 0 && <><h3>Assembly metrics</h3><div className="report-v2-metrics">{enrichment.metrics.map((metric, index) => <div key={`${metric.key ?? metric.category ?? 'metric'}-${index}`}><span>{metric.label ?? metric.key?.replaceAll('_', ' ') ?? metric.category?.replaceAll('_', ' ') ?? `Metric ${index + 1}`}</span><strong>{valueLabel(metric.value)}{metric.unit ? ` ${metric.unit}` : ''}</strong>{metric.limitation && <p>{metric.limitation}</p>}</div>)}</div></>}
+    {enrichment.evidence.length > 0 && <><h3>Evidence and provenance</h3><div className="report-v2-evidence">{enrichment.evidence.map((evidence, index) => <div key={`${evidence.key ?? evidence.source ?? 'evidence'}-${index}`}><strong>{evidence.label ?? evidence.key ?? evidence.source ?? `Evidence ${index + 1}`}</strong><span>{[evidence.evidenceClass, evidence.source, evidence.effectiveDate && `effective ${evidence.effectiveDate}`, evidence.observedAt && `observed ${evidence.observedAt}`, evidence.confidence !== null && evidence.confidence !== undefined && `${Math.round(evidence.confidence)}% confidence`, evidence.fresh === true ? 'fresh' : evidence.fresh === false ? 'stale' : undefined].filter(Boolean).join(' · ') || 'Source date not published'}</span>{evidence.limitation && <p>{evidence.limitation}</p>}{evidence.sourceUrl && <a href={evidence.sourceUrl} target="_blank" rel="noreferrer">Open source</a>}</div>)}</div></>}
+    <p className="report-v2-disclaimer">Road adjacency or proximity does not prove legal access. MUD, CCN, provider, or line context does not prove utility availability or capacity. All mapped acreage remains preliminary screening evidence.</p>
+  </section>
 }
 
 function Finding({ title, icon, items, tone }: { title: string; icon: React.ReactNode; items: string[]; tone: string }) {

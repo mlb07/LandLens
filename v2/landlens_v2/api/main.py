@@ -65,14 +65,23 @@ def create_app() -> FastAPI:
     async def forbidden(_: Request, exc: ForbiddenError) -> JSONResponse:
         return JSONResponse(status_code=403, content={"detail": str(exc)})
 
+    @app.get("/live", tags=["operations"])
+    async def live() -> dict[str, str]:
+        return {"status": "ok", "version": __version__}
+
     @app.get("/health", response_model=HealthResponse, tags=["operations"])
-    async def health() -> HealthResponse:
+    async def health() -> HealthResponse | JSONResponse:
         try:
             async with get_session_factory()() as session:
                 await session.execute(text("SELECT 1"))
             return HealthResponse(status="ok", database="available", version=__version__)
         except Exception:
-            return HealthResponse(status="degraded", database="unavailable", version=__version__)
+            return JSONResponse(
+                status_code=503,
+                content=HealthResponse(
+                    status="degraded", database="unavailable", version=__version__
+                ).model_dump(),
+            )
 
     app.include_router(router, prefix=settings.api_prefix)
     return app

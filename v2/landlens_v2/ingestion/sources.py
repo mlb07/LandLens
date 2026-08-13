@@ -23,6 +23,47 @@ class SourceReadError(RuntimeError):
     """The supplied artifact cannot safely be interpreted as parcel data."""
 
 
+def validate_complete_acquisition_artifact(path: Path, observed_count: int) -> None:
+    """Require a matching, explicit completeness manifest before reconciliation.
+
+    Complete-snapshot mode can retire data, so an operator flag alone is not
+    sufficient. The adjacent manifest is produced atomically by our ArcGIS
+    acquirer and binds its expected inventory to the exact artifact checksum.
+    Other publishers can be supported later with an equally explicit manifest
+    contract; they are never silently assumed complete.
+    """
+    artifact_path = path.expanduser().resolve(strict=True)
+    manifest_path = artifact_path.with_suffix(f"{artifact_path.suffix}.manifest.json")
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise SourceReadError(
+            "complete-snapshot reconciliation requires a readable adjacent acquisition manifest"
+        ) from exc
+    artifact = manifest.get("artifact") if isinstance(manifest, Mapping) else None
+    arcgis = manifest.get("arcgis") if isinstance(manifest, Mapping) else None
+    if not isinstance(artifact, Mapping) or not isinstance(arcgis, Mapping):
+        raise SourceReadError("complete-snapshot acquisition manifest is malformed")
+    if artifact.get("sha256") != sha256_file(artifact_path):
+        raise SourceReadError("complete-snapshot manifest checksum does not match the artifact")
+    expected = arcgis.get("expected_object_id_count")
+    feature_count = arcgis.get("feature_count")
+    if (
+        arcgis.get("complete") is not True
+        or isinstance(expected, bool)
+        or not isinstance(expected, int)
+        or expected <= 0
+        or isinstance(feature_count, bool)
+        or not isinstance(feature_count, int)
+        or feature_count != expected
+        or observed_count != expected
+    ):
+        raise SourceReadError(
+            "complete-snapshot manifest count is empty, incomplete, or does not match "
+            "parsed records"
+        )
+
+
 VECTOR_SUFFIXES = (".gpkg", ".shp", ".geojson", ".json")
 ATTRIBUTE_SUFFIXES = (".csv", ".dbf", ".gpkg", ".shp", ".geojson", ".json")
 
@@ -183,9 +224,7 @@ def _read_geojson(path: Path) -> Iterator[VectorFeature]:
             sequence=sequence,
             properties=json_safe_mapping(properties if isinstance(properties, Mapping) else {}),
             geometry=(
-                feature.get("geometry")
-                if isinstance(feature.get("geometry"), Mapping)
-                else None
+                feature.get("geometry") if isinstance(feature.get("geometry"), Mapping) else None
             ),
             source_crs=crs,
         )

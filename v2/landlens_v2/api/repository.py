@@ -7,7 +7,8 @@ from decimal import Decimal
 from typing import Any
 
 from geoalchemy2 import Geography
-from sqlalchemy import Select, and_, delete, func, or_, select, update
+from sqlalchemy import Select, String, and_, delete, func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -18,16 +19,29 @@ from landlens_v2.api.schemas import (
     CreateWorkspace,
     ParcelDetail,
     ParcelIdentifierRead,
+    ParcelScreenerItem,
+    ParcelScreenerMetric,
+    ParcelScreenerResponse,
     ParcelSummary,
+    ProvenanceArtifact,
     ProvenanceSummary,
     SiteParcelRead,
     SiteRead,
     UpdateSite,
     WorkspaceRead,
 )
+from landlens_v2.db.advisory_lock import (
+    acquire_analysis_layer_lock,
+    acquire_parcel_inventory_lock,
+)
 from landlens_v2.db.models import (
+    Evidence,
+    MetricDefinition,
     Parcel,
     ParcelIdentifier,
+    ParcelMetric,
+    ParcelMetricContribution,
+    ParcelMetricRefreshJob,
     ParcelOwnership,
     ParcelSnapshot,
     Site,
@@ -36,6 +50,9 @@ from landlens_v2.db.models import (
     SourceArtifact,
     SourceDataset,
     SourceRecord,
+    SourceRecordArtifact,
+    SpatialLayer,
+    UploadedDocument,
     Workspace,
     WorkspaceMember,
 )
@@ -43,6 +60,7 @@ from landlens_v2.db.models import (
 READ_ROLES = frozenset({"owner", "admin", "member", "viewer"})
 WRITE_ROLES = frozenset({"owner", "admin", "member"})
 ADMIN_ROLES = frozenset({"owner", "admin"})
+MAX_SITE_PARCELS = 500
 
 
 @dataclass
@@ -79,6 +97,27 @@ async def _identifiers(session: AsyncSession, parcel_id: uuid.UUID) -> list[Parc
     return list(result)
 
 
+async def _identifiers_for_parcels(
+    session: AsyncSession, parcel_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, list[ParcelIdentifier]]:
+    if not parcel_ids:
+        return {}
+    result = await session.scalars(
+        select(ParcelIdentifier)
+        .where(ParcelIdentifier.parcel_id.in_(parcel_ids))
+        .order_by(
+            ParcelIdentifier.parcel_id,
+            ParcelIdentifier.valid_to.asc().nulls_first(),
+            ParcelIdentifier.namespace,
+            ParcelIdentifier.identifier,
+        )
+    )
+    grouped: dict[uuid.UUID, list[ParcelIdentifier]] = {}
+    for identifier in result:
+        grouped.setdefault(identifier.parcel_id, []).append(identifier)
+    return grouped
+
+
 def _identifier_read(value: ParcelIdentifier | None) -> ParcelIdentifierRead | None:
     if value is None:
         return None
@@ -99,17 +138,36 @@ def _summary(row: ParcelRow, identifiers: Sequence[ParcelIdentifier]) -> ParcelS
     )
 
 
+def _metric_contribution_provenance(
+    contributions: list[tuple[ParcelMetricContribution, SourceRecord, SourceArtifact]],
+    fallback_checksums: list[str],
+) -> dict[str, Any]:
+    """Describe only records linked to this metric; fallback is release-level zero evidence."""
+    if not contributions:
+        return {
+            "source_record_ids": [],
+            "source_artifact_ids": [],
+            "artifact_checksums": fallback_checksums,
+            "contributing_record_count": 0,
+            "contributing_records_truncated": False,
+        }
+    artifacts = {artifact.id: artifact for _, _, artifact in contributions}
+    records = {record.id: record for _, record, _ in contributions}
+    total = contributions[0][0].total_contributors
+    distinct_record_count = len(records)
+    return {
+        "source_record_ids": list(records),
+        "source_artifact_ids": list(artifacts),
+        "artifact_checksums": [artifact.checksum_sha256 for artifact in artifacts.values()],
+        "contributing_record_count": total,
+        "contributing_records_truncated": total > distinct_record_count,
+    }
+
+
 async def may_access_owner_data(session: AsyncSession, identity: str) -> bool:
-    """Authorize sensitive ownership data for active workspace contributors."""
-    membership = await session.scalar(
-        select(WorkspaceMember.workspace_id)
-        .where(
-            WorkspaceMember.user_subject == identity,
-            WorkspaceMember.role.in_(WRITE_ROLES),
-        )
-        .limit(1)
-    )
-    return membership is not None
+    """Ownership remains unavailable until parcel-specific authorization exists."""
+    del session, identity
+    return False
 
 
 async def parcel_at(
@@ -164,6 +222,38 @@ async def _parcel_detail(
         )
     ).one()
     dataset, artifact = provenance
+    lineage_rows = (
+        await session.execute(
+            select(SourceRecordArtifact, SourceArtifact)
+            .join(SourceArtifact, SourceArtifact.id == SourceRecordArtifact.artifact_id)
+            .where(SourceRecordArtifact.source_record_id == row.snapshot.source_record_id)
+            .order_by(SourceRecordArtifact.role.desc(), SourceArtifact.id)
+        )
+    ).all()
+    lineage = [
+        ProvenanceArtifact(
+            role=link.role,
+            source_url=dataset.source_url,
+            original_filename=linked_artifact.original_filename,
+            effective_date=linked_artifact.effective_date,
+            artifact_checksum_sha256=linked_artifact.checksum_sha256,
+            contributed_fields=list(link.contributed_fields),
+        )
+        for link, linked_artifact in lineage_rows
+    ]
+    # Migration 006 backfills geometry lineage. This fallback keeps a partially
+    # migrated read explicit instead of losing the legacy primary artifact.
+    if not lineage:
+        lineage = [
+            ProvenanceArtifact(
+                role="geometry",
+                source_url=dataset.source_url,
+                original_filename=artifact.original_filename,
+                effective_date=artifact.effective_date,
+                artifact_checksum_sha256=artifact.checksum_sha256,
+                contributed_fields=["geometry", "gis_acres"],
+            )
+        ]
     if row.geometry is None:
         raise NotFoundError("Parcel has no current boundary")
     return ParcelDetail(
@@ -177,6 +267,11 @@ async def _parcel_detail(
         land_use_description=row.snapshot.land_use_description,
         assessed_value=row.snapshot.assessed_value,
         market_value=row.snapshot.market_value,
+        land_value=row.snapshot.land_value,
+        improvement_value=row.snapshot.improvement_value,
+        appraised_value=row.snapshot.appraised_value,
+        building_count=row.snapshot.building_count,
+        agricultural_exemption=row.snapshot.agricultural_exemption,
         attributes=row.snapshot.attributes,
         reported_owners=owner_names,
         provenance=ProvenanceSummary(
@@ -187,6 +282,7 @@ async def _parcel_detail(
             source_url=dataset.source_url,
             effective_date=artifact.effective_date,
             artifact_checksum_sha256=artifact.checksum_sha256,
+            artifacts=lineage,
             limitations=dataset.limitations,
         ),
     )
@@ -202,20 +298,21 @@ async def search_parcels(
     offset: int,
     include_owner_search: bool = False,
 ) -> list[ParcelSummary]:
+    # Kept in the signature for client compatibility, but deliberately ignored:
+    # V2 has no parcel-specific entitlement model for ownership data yet.
+    del include_owner_search
     search = query.strip()
     if len(search) < 2:
         raise ValidationError("Search text must contain at least two characters")
+    if len(search) < 4 and state_code is None and county_fips is None:
+        raise ValidationError("Short searches require a state or county filter")
     identifier = aliased(ParcelIdentifier)
     pattern = f"%{search}%"
     search_terms = [
-        identifier.identifier.ilike(pattern),
-        ParcelSnapshot.situs_address.ilike(pattern),
+        func.lower(identifier.identifier).like(pattern.lower()),
+        func.lower(ParcelSnapshot.situs_address).like(pattern.lower()),
     ]
     statement = _parcel_base_query().outerjoin(identifier, identifier.parcel_id == Parcel.id)
-    if include_owner_search:
-        owner = aliased(ParcelOwnership)
-        statement = statement.outerjoin(owner, owner.parcel_snapshot_id == ParcelSnapshot.id)
-        search_terms.append(owner.reported_owner_text.ilike(pattern))
     statement = statement.where(or_(*search_terms))
     if state_code:
         statement = statement.where(Parcel.state_code == state_code.upper())
@@ -228,11 +325,402 @@ async def search_parcels(
         .offset(offset)
     )
     raw_rows = (await session.execute(statement)).all()
+    identifier_map = await _identifiers_for_parcels(session, [raw[0].id for raw in raw_rows])
     summaries: list[ParcelSummary] = []
     for raw in raw_rows:
         row = ParcelRow(*raw)
-        summaries.append(_summary(row, await _identifiers(session, row.parcel.id)))
+        summaries.append(_summary(row, identifier_map.get(row.parcel.id, [])))
     return summaries
+
+
+def parcel_screener_statement(
+    *,
+    state_code: str | None,
+    county_fips: str | None,
+    min_acres: Decimal | None,
+    max_acres: Decimal | None,
+    min_unconstrained_acres: Decimal | None,
+    max_constraint_percent: Decimal | None,
+    min_completeness: Decimal | None,
+    metric_filters: dict[str, tuple[str, Any]] | None = None,
+    calculation_version: str = "parcel-screen-v2.1",
+) -> Select[Any]:
+    unconstrained = aliased(ParcelMetric)
+    unconstrained_def = aliased(MetricDefinition)
+    constraint_percent = aliased(ParcelMetric)
+    constraint_def = aliased(MetricDefinition)
+    completeness = aliased(ParcelMetric)
+    completeness_def = aliased(MetricDefinition)
+    statement = (
+        select(
+            Parcel,
+            ParcelSnapshot,
+            func.ST_AsGeoJSON(ParcelSnapshot.centroid)
+            .cast(type_=ParcelSnapshot.attributes.type)
+            .label("centroid"),
+            unconstrained.numeric_value.label("mapped_unconstrained_acres"),
+            constraint_percent.numeric_value.label("unique_constraint_percent"),
+            completeness.numeric_value.label("data_completeness"),
+            func.greatest(
+                unconstrained.updated_at,
+                constraint_percent.updated_at,
+                completeness.updated_at,
+            ).label("precomputed_at"),
+        )
+        .join(ParcelSnapshot, Parcel.current_snapshot_id == ParcelSnapshot.id)
+        .join(unconstrained, unconstrained.parcel_snapshot_id == ParcelSnapshot.id)
+        .join(unconstrained_def, unconstrained.metric_definition_id == unconstrained_def.id)
+        .join(constraint_percent, constraint_percent.parcel_snapshot_id == ParcelSnapshot.id)
+        .join(
+            constraint_def,
+            constraint_percent.metric_definition_id == constraint_def.id,
+        )
+        .join(completeness, completeness.parcel_snapshot_id == ParcelSnapshot.id)
+        .join(completeness_def, completeness.metric_definition_id == completeness_def.id)
+        .where(
+            Parcel.status == "active",
+            unconstrained_def.key == "mapped_unconstrained_acres",
+            unconstrained_def.subject_level.in_(("parcel", "both")),
+            unconstrained_def.active.is_(True),
+            unconstrained.calculation_version == calculation_version,
+            unconstrained_def.version == calculation_version,
+            constraint_def.key == "unique_constraint_percent",
+            constraint_def.subject_level.in_(("parcel", "both")),
+            constraint_def.active.is_(True),
+            constraint_percent.calculation_version == calculation_version,
+            constraint_def.version == calculation_version,
+            completeness_def.key == "data_completeness",
+            completeness_def.subject_level.in_(("parcel", "both")),
+            completeness_def.active.is_(True),
+            completeness.calculation_version == calculation_version,
+            completeness_def.version == calculation_version,
+        )
+    )
+    if state_code:
+        statement = statement.where(Parcel.state_code == state_code.upper())
+    if county_fips:
+        statement = statement.where(Parcel.county_fips == county_fips)
+    if min_acres is not None:
+        statement = statement.where(ParcelSnapshot.gis_acres >= min_acres)
+    if max_acres is not None:
+        statement = statement.where(ParcelSnapshot.gis_acres <= max_acres)
+    if min_unconstrained_acres is not None:
+        statement = statement.where(unconstrained.numeric_value >= min_unconstrained_acres)
+    if max_constraint_percent is not None:
+        statement = statement.where(constraint_percent.numeric_value <= max_constraint_percent)
+    if min_completeness is not None:
+        statement = statement.where(completeness.numeric_value >= min_completeness)
+    for metric_key, (operator, value) in (metric_filters or {}).items():
+        metric = aliased(ParcelMetric)
+        definition = aliased(MetricDefinition)
+        condition = (
+            metric.numeric_value <= value if operator == "max" else metric.text_value == value
+        )
+        if operator == "bool":
+            condition = metric.numeric_value == (1 if value else 0)
+        statement = statement.where(
+            select(metric.id)
+            .join(definition, metric.metric_definition_id == definition.id)
+            .where(
+                metric.parcel_snapshot_id == ParcelSnapshot.id,
+                definition.key == metric_key,
+                definition.subject_level.in_(("parcel", "both")),
+                definition.active.is_(True),
+                metric.calculation_version == calculation_version,
+                definition.version == calculation_version,
+                condition,
+            )
+            .exists()
+        )
+    return statement
+
+
+async def screen_parcels(
+    session: AsyncSession,
+    *,
+    state_code: str | None,
+    county_fips: str | None,
+    min_acres: Decimal | None,
+    max_acres: Decimal | None,
+    min_unconstrained_acres: Decimal | None,
+    max_constraint_percent: Decimal | None,
+    min_completeness: Decimal | None,
+    metric_filters: dict[str, tuple[str, Any]] | None,
+    calculation_version: str,
+    limit: int,
+    offset: int,
+) -> ParcelScreenerResponse:
+    from landlens_v2.enrichment.parcel_refresh import (
+        parcel_refresh_fingerprint,
+        parcel_refresh_manifest,
+    )
+
+    await acquire_analysis_layer_lock(session, shared=True)
+    await acquire_parcel_inventory_lock(session, shared=True)
+
+    active_layers = (
+        await session.execute(
+            select(SpatialLayer, SourceDataset)
+            .join(SourceDataset, SpatialLayer.dataset_id == SourceDataset.id)
+            .where(
+                SpatialLayer.active.is_(True),
+                SourceDataset.active.is_(True),
+                or_(SpatialLayer.expires_at.is_(None), SpatialLayer.expires_at >= func.now()),
+            )
+            .order_by(SpatialLayer.key)
+        )
+    ).all()
+    current_refresh_fingerprint = parcel_refresh_fingerprint(
+        await parcel_refresh_manifest(session, active_layers)
+    )
+    latest_refresh_fingerprint = await session.scalar(
+        select(ParcelMetricRefreshJob.input_fingerprint)
+        .where(
+            ParcelMetricRefreshJob.calculation_version == calculation_version,
+            ParcelMetricRefreshJob.status == "succeeded",
+        )
+        .order_by(ParcelMetricRefreshJob.finished_at.desc())
+        .limit(1)
+    )
+    if latest_refresh_fingerprint != current_refresh_fingerprint:
+        raise ValidationError("Parcel screener metrics are stale; refresh materialized metrics")
+    requested_keys = set(metric_filters or {})
+    if requested_keys:
+        supported = set(
+            await session.scalars(
+                screener_metric_availability_statement(
+                    requested_keys,
+                    calculation_version=calculation_version,
+                    state_code=state_code,
+                    county_fips=county_fips,
+                )
+            )
+        )
+        missing = sorted(requested_keys - supported)
+        if missing:
+            raise ValidationError(
+                "Requested filters lack active precomputed metrics: " + ", ".join(missing)
+            )
+    base = parcel_screener_statement(
+        state_code=state_code,
+        county_fips=county_fips,
+        min_acres=min_acres,
+        max_acres=max_acres,
+        min_unconstrained_acres=min_unconstrained_acres,
+        max_constraint_percent=max_constraint_percent,
+        min_completeness=min_completeness,
+        metric_filters=metric_filters,
+        calculation_version=calculation_version,
+    )
+    total = await session.scalar(select(func.count()).select_from(base.order_by(None).subquery()))
+    rows = (
+        await session.execute(
+            base.order_by(
+                func.coalesce(base.selected_columns.mapped_unconstrained_acres, 0).desc(),
+                Parcel.id,
+            )
+            .limit(limit)
+            .offset(offset)
+        )
+    ).all()
+    snapshot_ids = [snapshot.id for _, snapshot, *_ in rows]
+    published_keys = requested_keys | {
+        "mapped_unconstrained_acres",
+        "unique_constraint_percent",
+        "data_completeness",
+    }
+    published_rows = (
+        (
+            await session.execute(
+                select(ParcelMetric, MetricDefinition, Evidence)
+                .join(MetricDefinition, ParcelMetric.metric_definition_id == MetricDefinition.id)
+                .outerjoin(Evidence, ParcelMetric.evidence_id == Evidence.id)
+                .where(
+                    ParcelMetric.parcel_snapshot_id.in_(snapshot_ids),
+                    ParcelMetric.calculation_version == calculation_version,
+                    MetricDefinition.key.in_(published_keys),
+                    MetricDefinition.version == calculation_version,
+                )
+            )
+        ).all()
+        if snapshot_ids
+        else []
+    )
+    contribution_rows = (
+        (
+            await session.execute(
+                select(ParcelMetricContribution, SourceRecord, SourceArtifact)
+                .join(
+                    SourceRecord,
+                    ParcelMetricContribution.source_record_id == SourceRecord.id,
+                )
+                .join(
+                    SourceRecordArtifact,
+                    SourceRecordArtifact.source_record_id == SourceRecord.id,
+                )
+                .join(SourceArtifact, SourceRecordArtifact.artifact_id == SourceArtifact.id)
+                .where(
+                    ParcelMetricContribution.parcel_metric_id.in_(
+                        [metric.id for metric, _, _ in published_rows]
+                    )
+                )
+                .order_by(
+                    ParcelMetricContribution.parcel_metric_id,
+                    ParcelMetricContribution.ordinal,
+                )
+            )
+        ).all()
+        if published_rows
+        else []
+    )
+    contributions_by_metric: dict[
+        uuid.UUID, list[tuple[ParcelMetricContribution, SourceRecord, SourceArtifact]]
+    ] = {}
+    for contribution, source_record, artifact in contribution_rows:
+        contributions_by_metric.setdefault(contribution.parcel_metric_id, []).append(
+            (contribution, source_record, artifact)
+        )
+    metrics_by_snapshot: dict[uuid.UUID, list[ParcelScreenerMetric]] = {}
+    for metric, definition, evidence in published_rows:
+        evidence_details = evidence.details if evidence else {}
+        contributions = contributions_by_metric.get(metric.id, [])
+        provenance = _metric_contribution_provenance(
+            contributions, evidence_details.get("artifact_checksums", [])
+        )
+        metrics_by_snapshot.setdefault(metric.parcel_snapshot_id, []).append(
+            ParcelScreenerMetric(
+                key=definition.key,
+                label=definition.label,
+                unit=definition.unit,
+                numeric_value=metric.numeric_value,
+                text_value=metric.text_value,
+                json_value=metric.json_value,
+                calculation_version=metric.calculation_version,
+                computed_at=metric.updated_at,
+                evidence_id=metric.evidence_id,
+                effective_date=evidence.effective_date if evidence else None,
+                freshness="current" if evidence else "unknown",
+                limitation=evidence.limitation if evidence else None,
+                source=evidence_details.get("source"),
+                dataset_key=evidence_details.get("dataset_key"),
+                source_url=evidence_details.get("source_url"),
+                artifact_checksums=provenance["artifact_checksums"],
+                source_artifact_ids=provenance["source_artifact_ids"],
+                method=evidence_details.get("method"),
+                source_record_ids=provenance["source_record_ids"],
+                contributing_record_count=provenance["contributing_record_count"],
+                contributing_records_truncated=provenance["contributing_records_truncated"],
+            )
+        )
+    items: list[ParcelScreenerItem] = []
+    identifier_map = await _identifiers_for_parcels(session, [parcel.id for parcel, *_ in rows])
+    for parcel, snapshot, centroid, unconstrained, constraint, completeness, precomputed in rows:
+        identifiers = identifier_map.get(parcel.id, [])
+        summary = _summary(ParcelRow(parcel, snapshot, None, centroid), identifiers)
+        items.append(
+            ParcelScreenerItem(
+                parcel=summary,
+                mapped_unconstrained_acres=unconstrained,
+                unique_constraint_percent=constraint,
+                data_completeness=completeness,
+                precomputed_at=precomputed,
+                metrics=metrics_by_snapshot.get(snapshot.id, []),
+            )
+        )
+    return ParcelScreenerResponse(items=items, limit=limit, offset=offset, total=total or 0)
+
+
+def screener_metric_availability_statement(
+    metric_keys: set[str],
+    *,
+    calculation_version: str,
+    state_code: str | None,
+    county_fips: str | None,
+) -> Select[Any]:
+    """Return metric keys actually materialized for current parcels in scope."""
+    statement = (
+        select(MetricDefinition.key)
+        .select_from(MetricDefinition)
+        .join(ParcelMetric, ParcelMetric.metric_definition_id == MetricDefinition.id)
+        .join(ParcelSnapshot, ParcelMetric.parcel_snapshot_id == ParcelSnapshot.id)
+        .join(
+            Parcel,
+            and_(
+                Parcel.id == ParcelSnapshot.parcel_id,
+                Parcel.current_snapshot_id == ParcelSnapshot.id,
+            ),
+        )
+        .where(
+            MetricDefinition.key.in_(metric_keys),
+            MetricDefinition.active.is_(True),
+            MetricDefinition.subject_level.in_(("parcel", "both")),
+            MetricDefinition.version == calculation_version,
+            ParcelMetric.calculation_version == calculation_version,
+            Parcel.status == "active",
+        )
+        .distinct()
+    )
+    if state_code:
+        statement = statement.where(Parcel.state_code == state_code.upper())
+    if county_fips:
+        statement = statement.where(Parcel.county_fips == county_fips)
+    return statement
+
+
+def parcel_tile_statement(
+    *, z: int, x: int, y: int, state_code: str | None, county_fips: str | None
+) -> Select[Any]:
+    bounds = select(func.ST_TileEnvelope(z, x, y).label("geometry")).cte("bounds")
+    bounds_4326 = func.ST_Transform(bounds.c.geometry, 4326)
+    tolerance_meters = 20 if z <= 10 else 5 if z <= 12 else 0
+    rendered_geometry = func.ST_Transform(ParcelSnapshot.geometry, 3857)
+    if tolerance_meters:
+        rendered_geometry = func.ST_SimplifyPreserveTopology(rendered_geometry, tolerance_meters)
+    tile_geometry = func.ST_AsMVTGeom(
+        rendered_geometry,
+        bounds.c.geometry,
+        4096,
+        64,
+        True,
+    )
+    features = (
+        select(
+            func.cast(Parcel.id, String).label("parcel_id"),
+            Parcel.state_code,
+            Parcel.county_fips,
+            ParcelSnapshot.gis_acres,
+            tile_geometry.label("geometry"),
+        )
+        .select_from(Parcel)
+        .join(ParcelSnapshot, Parcel.current_snapshot_id == ParcelSnapshot.id)
+        .join(
+            bounds,
+            ParcelSnapshot.geometry.op("&&")(bounds_4326)
+            & func.ST_Intersects(ParcelSnapshot.geometry, bounds_4326),
+        )
+        .where(Parcel.status == "active")
+    )
+    if state_code:
+        features = features.where(Parcel.state_code == state_code.upper())
+    if county_fips:
+        features = features.where(Parcel.county_fips == county_fips)
+    feature_rows = features.order_by(Parcel.id).limit(10_000).cte("features")
+    return select(func.ST_AsMVT(feature_rows.table_valued(), "parcels", 4096, "geometry"))
+
+
+async def parcel_tile(
+    session: AsyncSession,
+    *,
+    z: int,
+    x: int,
+    y: int,
+    state_code: str | None,
+    county_fips: str | None,
+) -> bytes:
+    value = await session.scalar(
+        parcel_tile_statement(z=z, x=x, y=y, state_code=state_code, county_fips=county_fips)
+    )
+    return bytes(value or b"")
 
 
 async def create_workspace(
@@ -266,6 +754,29 @@ async def create_site(
     session: AsyncSession, workspace_id: uuid.UUID, payload: CreateSite, identity: str
 ) -> SiteRead:
     await require_workspace_access(session, workspace_id, identity, WRITE_ROLES)
+    if payload.client_site_id is not None:
+        values = payload.model_dump()
+        created_id = await session.scalar(
+            pg_insert(Site)
+            .values(workspace_id=workspace_id, **values)
+            .on_conflict_do_nothing(index_elements=[Site.workspace_id, Site.client_site_id])
+            .returning(Site.id)
+        )
+        if created_id is None:
+            existing = await session.scalar(
+                select(Site).where(
+                    Site.workspace_id == workspace_id,
+                    Site.client_site_id == payload.client_site_id,
+                )
+            )
+            if existing is None:
+                raise ConflictError("Concurrent site creation did not resolve; retry")
+            comparable = payload.model_dump(exclude={"client_site_id"})
+            if any(getattr(existing, key) != value for key, value in comparable.items()):
+                raise ConflictError("client_site_id is already bound to a different site payload")
+            return await _site_read(session, existing)
+        await session.commit()
+        return await get_site(session, workspace_id, created_id, identity)
     site = Site(workspace_id=workspace_id, **payload.model_dump())
     session.add(site)
     await session.commit()
@@ -273,41 +784,52 @@ async def create_site(
     return await get_site(session, workspace_id, site.id, identity)
 
 
-async def _site_parcels(session: AsyncSession, site_id: uuid.UUID) -> list[SiteParcelRead]:
-    result = await session.execute(
-        select(SiteParcel, ParcelSnapshot, ParcelIdentifier)
+def site_parcels_statement(site_id: uuid.UUID) -> Select[Any]:
+    return (
+        select(SiteParcel, ParcelSnapshot)
         .join(ParcelSnapshot, SiteParcel.included_snapshot_id == ParcelSnapshot.id)
-        .outerjoin(
-            ParcelIdentifier,
-            and_(
-                ParcelIdentifier.parcel_id == SiteParcel.parcel_id,
-                ParcelIdentifier.valid_to.is_(None),
-            ),
-        )
         .where(SiteParcel.site_id == site_id)
-        .distinct(SiteParcel.site_id, SiteParcel.parcel_id)
         .order_by(
-            SiteParcel.site_id,
-            SiteParcel.parcel_id,
             SiteParcel.inclusion_order,
-            ParcelIdentifier.namespace,
+            SiteParcel.parcel_id,
         )
     )
-    return [
-        SiteParcelRead(
-            parcel_id=membership.parcel_id,
-            included_snapshot_id=membership.included_snapshot_id,
-            inclusion_order=membership.inclusion_order,
-            user_note=membership.user_note,
-            identifier=_identifier_read(identifier),
-            gis_acres=snapshot.gis_acres,
+
+
+async def _site_parcels(session: AsyncSession, site_id: uuid.UUID) -> list[SiteParcelRead]:
+    rows = (await session.execute(site_parcels_statement(site_id))).all()
+    identifiers = await _identifiers_for_parcels(
+        session, [membership.parcel_id for membership, _ in rows]
+    )
+    items: list[SiteParcelRead] = []
+    for membership, snapshot in rows:
+        parcel_identifiers = identifiers.get(membership.parcel_id, [])
+        items.append(
+            SiteParcelRead(
+                parcel_id=membership.parcel_id,
+                included_snapshot_id=membership.included_snapshot_id,
+                inclusion_order=membership.inclusion_order,
+                user_note=membership.user_note,
+                identifier=_identifier_read(parcel_identifiers[0] if parcel_identifiers else None),
+                gis_acres=snapshot.gis_acres,
+            )
         )
-        for membership, snapshot, identifier in result
-    ]
+    return items
 
 
 async def _site_read(session: AsyncSession, site: Site) -> SiteRead:
     parcels = await _site_parcels(session, site.id)
+    stale_parcel_ids = list(
+        await session.scalars(
+            select(SiteParcel.parcel_id)
+            .join(Parcel, SiteParcel.parcel_id == Parcel.id)
+            .where(
+                SiteParcel.site_id == site.id,
+                SiteParcel.included_snapshot_id.is_distinct_from(Parcel.current_snapshot_id),
+            )
+            .order_by(SiteParcel.parcel_id)
+        )
+    )
     snapshot = (
         await session.get(SiteSnapshot, site.current_snapshot_id)
         if site.current_snapshot_id
@@ -319,6 +841,7 @@ async def _site_read(session: AsyncSession, site: Site) -> SiteRead:
             for column in (
                 "id",
                 "workspace_id",
+                "client_site_id",
                 "name",
                 "stage",
                 "intended_use",
@@ -335,6 +858,8 @@ async def _site_read(session: AsyncSession, site: Site) -> SiteRead:
         if snapshot
         else sum((p.gis_acres or Decimal(0) for p in parcels), Decimal(0)),
         is_contiguous=snapshot.is_contiguous if snapshot else None,
+        has_stale_parcel_snapshots=bool(stale_parcel_ids),
+        stale_parcel_ids=stale_parcel_ids,
         parcels=parcels,
     )
 
@@ -376,6 +901,8 @@ async def update_site(
 ) -> SiteRead:
     await require_workspace_access(session, workspace_id, identity, WRITE_ROLES)
     values = payload.model_dump(exclude={"expected_version"}, exclude_unset=True)
+    if "intended_use" in values:
+        values.update(current_snapshot_id=None, recommendation=None)
     result = await session.execute(
         update(Site)
         .where(
@@ -398,14 +925,45 @@ async def update_site(
 
 
 async def delete_site(
-    session: AsyncSession, workspace_id: uuid.UUID, site_id: uuid.UUID, identity: str
+    session: AsyncSession,
+    workspace_id: uuid.UUID,
+    site_id: uuid.UUID,
+    expected_client_site_id: uuid.UUID,
+    identity: str,
 ) -> None:
     await require_workspace_access(session, workspace_id, identity, ADMIN_ROLES)
-    result = await session.execute(
-        delete(Site).where(Site.id == site_id, Site.workspace_id == workspace_id)
+    site = await session.scalar(
+        select(Site).where(Site.id == site_id, Site.workspace_id == workspace_id).with_for_update()
     )
-    if result.rowcount == 0:
-        raise NotFoundError("Site not found")
+    if site is None:
+        # Authorized, workspace-scoped idempotency. Resolve the target before
+        # touching polymorphic Evidence rows so a workspace A administrator
+        # cannot submit a workspace B site UUID and delete its evidence.
+        return
+    if site.client_site_id != expected_client_site_id:
+        raise ConflictError("Canonical site identity does not match the expected client_site_id")
+    snapshot_ids = select(SiteSnapshot.id).where(SiteSnapshot.site_id == site_id)
+    document_ids = select(UploadedDocument.id).where(UploadedDocument.site_id == site_id)
+    await session.execute(
+        delete(Evidence).where(
+            or_(
+                and_(Evidence.subject_type == "site", Evidence.subject_id == site_id),
+                and_(
+                    Evidence.subject_type == "site_snapshot",
+                    Evidence.subject_id.in_(snapshot_ids),
+                ),
+                and_(
+                    Evidence.subject_type == "document",
+                    Evidence.subject_id.in_(document_ids),
+                ),
+            )
+        )
+    )
+    await session.execute(delete(Site).where(Site.id == site_id, Site.workspace_id == workspace_id))
+    # DELETE is intentionally idempotent after workspace authorization. This
+    # lets a browser safely finish a local/D1 deletion saga after a response
+    # is lost or another retry already removed the canonical site, without
+    # weakening the non-member workspace-enumeration boundary above.
     await session.commit()
 
 
@@ -449,6 +1007,11 @@ async def add_site_parcel(
         raise ValidationError("Snapshot does not belong to parcel")
     if await session.get(SiteParcel, (site_id, parcel_id)) is not None:
         raise ConflictError("Parcel is already part of this site")
+    membership_count = await session.scalar(
+        select(func.count()).select_from(SiteParcel).where(SiteParcel.site_id == site_id)
+    )
+    if (membership_count or 0) >= MAX_SITE_PARCELS:
+        raise ValidationError(f"A site may contain at most {MAX_SITE_PARCELS} parcels")
     session.add(
         SiteParcel(
             site_id=site_id,
@@ -459,6 +1022,8 @@ async def add_site_parcel(
         )
     )
     site.version += 1
+    site.current_snapshot_id = None
+    site.recommendation = None
     await session.commit()
     return await get_site(session, workspace_id, site_id, identity)
 
@@ -479,5 +1044,44 @@ async def remove_site_parcel(
     if result.rowcount == 0:
         raise NotFoundError("Parcel is not part of this site")
     site.version += 1
+    site.current_snapshot_id = None
+    site.recommendation = None
+    await session.commit()
+    return await get_site(session, workspace_id, site_id, identity)
+
+
+async def refresh_site_parcels(
+    session: AsyncSession,
+    workspace_id: uuid.UUID,
+    site_id: uuid.UUID,
+    expected_site_version: int,
+    identity: str,
+) -> SiteRead:
+    """Optimistically repin every membership to its canonical current snapshot."""
+    await require_workspace_access(session, workspace_id, identity, WRITE_ROLES)
+    site = await _require_site_version(session, workspace_id, site_id, expected_site_version)
+    stale_count = await session.scalar(
+        select(func.count())
+        .select_from(SiteParcel)
+        .join(Parcel, SiteParcel.parcel_id == Parcel.id)
+        .where(
+            SiteParcel.site_id == site_id,
+            Parcel.current_snapshot_id.is_not(None),
+            SiteParcel.included_snapshot_id.is_distinct_from(Parcel.current_snapshot_id),
+        )
+    )
+    if stale_count:
+        await session.execute(
+            update(SiteParcel)
+            .where(
+                SiteParcel.site_id == site_id,
+                SiteParcel.parcel_id == Parcel.id,
+                Parcel.current_snapshot_id.is_not(None),
+            )
+            .values(included_snapshot_id=Parcel.current_snapshot_id, updated_at=func.now())
+        )
+        site.version += 1
+        site.current_snapshot_id = None
+        site.recommendation = None
     await session.commit()
     return await get_site(session, workspace_id, site_id, identity)

@@ -18,6 +18,15 @@ class HealthResponse(ApiModel):
     version: str
 
 
+class ProvenanceArtifact(ApiModel):
+    role: Literal["geometry", "attributes"]
+    source_url: str
+    original_filename: str | None = None
+    effective_date: date | None = None
+    artifact_checksum_sha256: str
+    contributed_fields: list[str] = Field(default_factory=list)
+
+
 class ProvenanceSummary(ApiModel):
     source: str
     dataset_key: str
@@ -26,6 +35,7 @@ class ProvenanceSummary(ApiModel):
     source_url: str
     effective_date: date | None = None
     artifact_checksum_sha256: str
+    artifacts: list[ProvenanceArtifact] = Field(default_factory=list)
     limitations: str | None = None
 
 
@@ -58,6 +68,11 @@ class ParcelDetail(ParcelSummary):
     land_use_description: str | None = None
     assessed_value: Decimal | None = None
     market_value: Decimal | None = None
+    land_value: Decimal | None = None
+    improvement_value: Decimal | None = None
+    appraised_value: Decimal | None = None
+    building_count: int | None = None
+    agricultural_exemption: bool | None = None
     attributes: dict[str, Any] = Field(default_factory=dict)
     reported_owners: list[str] = Field(default_factory=list)
     provenance: ProvenanceSummary
@@ -87,6 +102,7 @@ Recommendation = Literal["advance", "hold", "reject"]
 
 
 class CreateSite(ApiModel):
+    client_site_id: uuid.UUID | None = None
     name: str = Field(min_length=1, max_length=240)
     stage: SiteStage = "screening"
     intended_use: str = Field(default="residential", min_length=1, max_length=120)
@@ -121,6 +137,7 @@ class SiteParcelRead(ApiModel):
 class SiteRead(ApiModel):
     id: uuid.UUID
     workspace_id: uuid.UUID
+    client_site_id: uuid.UUID | None = None
     name: str
     stage: str
     intended_use: str
@@ -131,6 +148,8 @@ class SiteRead(ApiModel):
     parcel_count: int = 0
     gross_acres: Decimal = Decimal("0")
     is_contiguous: bool | None = None
+    has_stale_parcel_snapshots: bool = False
+    stale_parcel_ids: list[uuid.UUID] = Field(default_factory=list)
     parcels: list[SiteParcelRead] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
@@ -143,7 +162,134 @@ class AddSiteParcel(ApiModel):
     expected_site_version: int = Field(gt=0)
 
 
+class RefreshSiteParcels(ApiModel):
+    expected_site_version: int = Field(gt=0)
+
+
 class SiteListResponse(ApiModel):
     items: list[SiteRead]
     limit: int
     offset: int
+
+
+class EnrichmentRequest(ApiModel):
+    expected_site_version: int = Field(gt=0)
+    calculation_version: Literal["residential-v2.1"] = "residential-v2.1"
+    score_profile_key: Literal["residential-greenfield"] = "residential-greenfield"
+
+
+class EnrichmentMetricRead(ApiModel):
+    key: str
+    label: str
+    unit: str | None = None
+    numeric_value: Decimal | None = None
+    text_value: str | None = None
+    json_value: dict[str, Any] | list[Any] | None = None
+    calculation_version: str
+
+
+class EnrichmentEvidenceRead(ApiModel):
+    fact_type: str
+    evidence_class: str
+    source: str | None = None
+    effective_date: date | None = None
+    observed_at: datetime
+    confidence: Decimal = Field(ge=0, le=1)
+    fresh: bool | None = None
+    limitation: str | None = None
+    dataset_key: str | None = None
+    source_url: str | None = None
+    artifact_checksum_sha256: str | None = None
+    source_record_ids: list[uuid.UUID] = Field(default_factory=list)
+    contributing_record_count: int = Field(default=0, ge=0)
+    contributing_records_truncated: bool = False
+
+
+class EnrichmentSummary(ApiModel):
+    parcel_count: int
+    gross_gis_acres: Decimal
+    appraisal_acres: Decimal | None = None
+    ownership_count: int | None = None
+    is_contiguous: bool | None = None
+    unique_constraint_acres: Decimal | None = None
+    mapped_unconstrained_acres: Decimal | None = None
+    data_completeness: Decimal = Field(ge=0, le=1)
+    is_full_site_analysis: bool
+
+
+class ScoreComponentRead(ApiModel):
+    key: str
+    score: Decimal | None = None
+    weight: Decimal
+    explanation: str
+    metric_references: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class EnrichmentScoreRead(ApiModel):
+    profile: str
+    profile_key: str
+    profile_version: str
+    overall_score: Decimal | None = None
+    confidence: Decimal = Field(ge=0, le=1)
+    recommendation: Recommendation
+    components: list[ScoreComponentRead] = Field(default_factory=list)
+    red_flags: list[dict[str, Any]] = Field(default_factory=list)
+    open_questions: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class EnrichmentResponse(ApiModel):
+    job: uuid.UUID
+    job_id: uuid.UUID
+    status: Literal["pending", "running", "succeeded", "failed", "cancelled"]
+    site_snapshot_id: uuid.UUID | None = None
+    site_version: int
+    current_site_version: int
+    is_current_site_version: bool
+    is_current_inputs: bool
+    calculation_version: str
+    input_fingerprint: str | None = None
+    input_manifest: dict[str, Any] | None = None
+    summary: EnrichmentSummary | None = None
+    metrics: list[EnrichmentMetricRead] = Field(default_factory=list)
+    evidence: list[EnrichmentEvidenceRead] = Field(default_factory=list)
+    score: EnrichmentScoreRead | None = None
+
+
+class ParcelScreenerMetric(ApiModel):
+    key: str
+    label: str
+    unit: str | None = None
+    numeric_value: Decimal | None = None
+    text_value: str | None = None
+    json_value: dict[str, Any] | None = None
+    calculation_version: str
+    computed_at: datetime
+    evidence_id: uuid.UUID | None = None
+    effective_date: date | None = None
+    freshness: Literal["current", "unknown"] = "unknown"
+    limitation: str | None = None
+    source: str | None = None
+    dataset_key: str | None = None
+    source_url: str | None = None
+    artifact_checksums: list[str] = Field(default_factory=list)
+    source_artifact_ids: list[uuid.UUID] = Field(default_factory=list)
+    method: str | None = None
+    source_record_ids: list[uuid.UUID] = Field(default_factory=list)
+    contributing_record_count: int = Field(default=0, ge=0)
+    contributing_records_truncated: bool = False
+
+
+class ParcelScreenerItem(ApiModel):
+    parcel: ParcelSummary
+    mapped_unconstrained_acres: Decimal | None = None
+    unique_constraint_percent: Decimal | None = None
+    data_completeness: Decimal | None = Field(default=None, ge=0, le=1)
+    precomputed_at: datetime | None = None
+    metrics: list[ParcelScreenerMetric] = Field(default_factory=list)
+
+
+class ParcelScreenerResponse(ApiModel):
+    items: list[ParcelScreenerItem]
+    limit: int
+    offset: int
+    total: int

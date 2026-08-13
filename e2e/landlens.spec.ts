@@ -16,7 +16,7 @@ test.beforeEach(async ({ page }, testInfo) => {
       }
       return route.fulfill({
         contentType: 'application/json',
-        body: JSON.stringify({ records: Array.from(records.values()), ownerFingerprint: 'e2e-owner' }),
+        body: JSON.stringify({ records: Array.from(records.values()), ownerFingerprint: '0123456789abcdef' }),
       })
     }
     const siteId = url.pathname.match(/^\/api\/sites\/([^/]+)$/)?.[1]

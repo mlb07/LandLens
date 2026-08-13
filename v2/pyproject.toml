@@ -30,7 +30,11 @@ dev = [
 
 [project.scripts]
 landlens-api = "landlens_v2.api.main:run"
+landlens-acquire-arcgis = "landlens_v2.ingestion.acquisition_cli:main"
 landlens-ingest = "landlens_v2.ingestion.cli:main"
+landlens-refresh-parcel-metrics = "landlens_v2.enrichment.parcel_refresh:main"
+landlens-ingest-spatial-layer = "landlens_v2.ingestion.spatial_cli:main"
+landlens-assert-source = "landlens_v2.ingestion.source_manifest_cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["landlens_v2"]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
@@ -14,6 +15,14 @@ from uuid import UUID
 from .adapters import CountyAdapter
 from .geometry import GeometryNormalizationError, normalize_geometry
 from .repository import IngestionRepository
+from .source_contracts import (
+    SourceContractError,
+    ValidatedSourceManifest,
+    validate_feature_contract,
+    validate_manifest_artifact,
+    validate_manifest_feature_count,
+    validate_source_manifest,
+)
 from .sources import (
     ATTRIBUTE_SUFFIXES,
     VECTOR_SUFFIXES,
@@ -22,6 +31,7 @@ from .sources import (
     prepare_source,
     read_attribute_records,
     read_vector_features,
+    validate_complete_acquisition_artifact,
 )
 from .types import IngestionCounters, NormalizedParcel, Rejection
 
@@ -40,6 +50,7 @@ class IngestionRequest:
     geometry_layer: str | None = None
     attributes_layer: str | None = None
     maximum_rejection_rate: Decimal = Decimal("1")
+    complete_snapshot: bool = False
 
     def __post_init__(self) -> None:
         if not Decimal("0") <= self.maximum_rejection_rate <= Decimal("1"):
@@ -86,22 +97,38 @@ class IngestionPipeline:
 
     async def run(self, request: IngestionRequest) -> ReconciliationReport:
         started_at = datetime.now(UTC)
+        if request.complete_snapshot and self.adapter.source_contract is None:
+            raise SourceContractError(
+                "complete parcel snapshots require an adapter with a strict source contract"
+            )
+        validated_manifest = self._preflight_strict_geometry_source(request)
+        validated_attribute_manifest = self._preflight_strict_attribute_source(request)
         geometry_artifact = describe_artifact(
             request.geometry_path,
             effective_date=request.effective_date,
             role="parcel_geometry",
-            source_uri=request.geometry_source_uri,
+            source_uri=request.geometry_source_uri or self.adapter.dataset.source_url,
+        )
+        validate_manifest_artifact(
+            validated_manifest, request.geometry_path, geometry_artifact.sha256
         )
         attribute_artifact = (
             describe_artifact(
                 request.attributes_path,
                 effective_date=request.effective_date,
                 role="parcel_attributes",
-                source_uri=request.attributes_source_uri,
+                source_uri=request.attributes_source_uri or self.adapter.dataset.source_url,
             )
             if request.attributes_path is not None
             else None
         )
+        if attribute_artifact is not None and request.attributes_path is not None:
+            validate_manifest_artifact(
+                validated_attribute_manifest,
+                request.attributes_path,
+                attribute_artifact.sha256,
+            )
+        await self.repository.acquire_write_lock(self.adapter)
         dataset_id = await self.repository.register_dataset(self.adapter)
         geometry_artifact_id = await self.repository.register_artifact(
             dataset_id, geometry_artifact
@@ -116,14 +143,11 @@ class IngestionPipeline:
             "adapter_version": self.adapter.adapter_version,
             "effective_date": request.effective_date.isoformat(),
             "geometry_artifact_sha256": geometry_artifact.sha256,
-            "attributes_artifact_sha256": attribute_artifact.sha256
-            if attribute_artifact
-            else None,
-            "attributes_artifact_id": str(attribute_artifact_id)
-            if attribute_artifact_id
-            else None,
+            "attributes_artifact_sha256": attribute_artifact.sha256 if attribute_artifact else None,
+            "attributes_artifact_id": str(attribute_artifact_id) if attribute_artifact_id else None,
             "geometry_layer": request.geometry_layer,
             "attributes_layer": request.attributes_layer,
+            "complete_snapshot": request.complete_snapshot,
         }
         job_id = await self.repository.start_job(
             dataset_id,
@@ -169,8 +193,8 @@ class IngestionPipeline:
                                 "duplicate_source_identifier",
                                 "source identifier occurs more than once in geometry input",
                             )
-                        seen_source_ids.add(source_identifier)
                         properties = dict(feature.properties)
+                        attribute_contributed_fields: tuple[str, ...] = ()
                         if attribute_records:
                             joined = attribute_records.pop(source_identifier, None)
                             if joined is None:
@@ -178,6 +202,9 @@ class IngestionPipeline:
                             else:
                                 counters.matched_attributes += 1
                                 properties.update(joined)
+                                attribute_contributed_fields = (
+                                    self.adapter.contributed_attribute_fields(properties, joined)
+                                )
                         normalized = self._normalize_parcel(
                             sequence=feature.sequence,
                             source_identifier=source_identifier,
@@ -185,11 +212,30 @@ class IngestionPipeline:
                             properties=properties,
                             geometry=feature.geometry,
                             source_crs=feature.source_crs,
+                            attribute_contributed_fields=attribute_contributed_fields,
                         )
+                        if self.adapter.source_contract is not None:
+                            validate_feature_contract(
+                                self.adapter.source_contract,
+                                properties=feature.properties,
+                                geometry_4326=normalized.geometry_geojson_4326,
+                                geometry_type=str(normalized.geometry_geojson_4326.get("type")),
+                                sequence=feature.sequence,
+                            )
+                        # Only a fully normalized record proves that this source
+                        # identifier is present in the release.
+                        seen_source_ids.add(source_identifier)
                         persisted = await self.repository.persist_parcel(
                             adapter=self.adapter,
                             dataset_id=dataset_id,
                             artifact_id=geometry_artifact_id,
+                            attribute_artifact_id=attribute_artifact_id,
+                            source_bundle_fingerprint=_source_bundle_fingerprint(
+                                geometry_artifact.sha256,
+                                attribute_artifact.sha256
+                                if attribute_artifact is not None and attribute_contributed_fields
+                                else None,
+                            ),
                             job_id=job_id,
                             effective_date=request.effective_date,
                             parcel=normalized,
@@ -203,12 +249,15 @@ class IngestionPipeline:
                         counters.total_gis_acres += normalized.gis_acres
                         if normalized.appraisal_acres is not None:
                             counters.total_appraisal_acres += normalized.appraisal_acres
-                    except (ValueError, GeometryNormalizationError, ParcelRejectionError) as exc:
+                    except (
+                        ValueError,
+                        GeometryNormalizationError,
+                        ParcelRejectionError,
+                        SourceContractError,
+                    ) as exc:
                         counters.rejected += 1
                         code = (
-                            exc.code
-                            if isinstance(exc, ParcelRejectionError)
-                            else _error_code(exc)
+                            exc.code if isinstance(exc, ParcelRejectionError) else _error_code(exc)
                         )
                         rejections.append(
                             Rejection(
@@ -219,11 +268,38 @@ class IngestionPipeline:
                             )
                         )
             counters.unmatched_attribute_records = len(attribute_records)
+            validate_manifest_artifact(
+                validated_manifest, request.geometry_path, geometry_artifact.sha256
+            )
+            if attribute_artifact is not None and request.attributes_path is not None:
+                validate_manifest_artifact(
+                    validated_attribute_manifest,
+                    request.attributes_path,
+                    attribute_artifact.sha256,
+                )
+            validate_manifest_feature_count(validated_manifest, counters.source_features)
             rejection_rate = Decimal(counters.rejected) / Decimal(max(counters.source_features, 1))
             if rejection_rate > request.maximum_rejection_rate:
                 raise RejectionThresholdExceeded(
                     f"rejection rate {rejection_rate:.4f} exceeded threshold "
                     f"{request.maximum_rejection_rate:.4f}"
+                )
+            retired_parcels = 0
+            if request.complete_snapshot:
+                if counters.rejected:
+                    raise RejectionThresholdExceeded(
+                        "complete parcel snapshots cannot reconcile while any record is rejected"
+                    )
+                if validated_manifest is None:
+                    validate_complete_acquisition_artifact(
+                        request.geometry_path,
+                        counters.source_features,
+                    )
+                retired_parcels = await self.repository.retire_missing_parcels(
+                    adapter=self.adapter,
+                    dataset_id=dataset_id,
+                    effective_date=request.effective_date,
+                    retained_source_identifiers=seen_source_ids,
                 )
             status = "succeeded"
             await self.repository.finish_job(
@@ -244,12 +320,13 @@ class IngestionPipeline:
                     detail=str(exc),
                 )
             )
-            await self.repository.finish_job(
-                job_id,
-                status="failed",
-                records_seen=counters.source_features,
-                records_loaded=0,
-                records_rejected=counters.rejected,
+            await self.repository.record_failed_job(
+                adapter=self.adapter,
+                artifact=geometry_artifact,
+                code_version=INGESTION_CODE_VERSION,
+                parameters=parameters,
+                seen=counters.source_features,
+                rejected=counters.rejected,
                 errors=[asdict(value) for value in rejections],
             )
             raise
@@ -281,6 +358,7 @@ class IngestionPipeline:
                 "unchanged_snapshots": counters.unchanged_snapshots,
                 "repaired_geometries": counters.repaired_geometries,
                 "duplicate_source_identifiers": counters.duplicate_source_identifiers,
+                "retired_parcels": retired_parcels,
             },
             acreage={
                 "gis_total": str(counters.total_gis_acres),
@@ -295,6 +373,108 @@ class IngestionPipeline:
             rejections=tuple(rejections),
             limitations=self.adapter.dataset.limitations,
         )
+
+    def _preflight_strict_geometry_source(
+        self, request: IngestionRequest
+    ) -> ValidatedSourceManifest | None:
+        contract = self.adapter.source_contract
+        if contract is None:
+            return None
+        coverage = {
+            "country": "US",
+            "state_codes": [self.adapter.state_code],
+            "county_fips": [self.adapter.county_fips],
+        }
+        manifest = validate_source_manifest(
+            request.geometry_path,
+            adapter_key=self.adapter.adapter_key,
+            adapter_version=self.adapter.adapter_version,
+            contract=contract,
+            source_uri=request.geometry_source_uri or self.adapter.dataset.source_url,
+            coverage=coverage,
+            coverage_complete=request.complete_snapshot,
+            effective_date=request.effective_date,
+        )
+        artifact = describe_artifact(
+            request.geometry_path,
+            effective_date=request.effective_date,
+            role="parcel_geometry_preflight",
+            source_uri=request.geometry_source_uri or self.adapter.dataset.source_url,
+        )
+        observed = 0
+        seen_source_ids: set[str] = set()
+        with prepare_source(
+            artifact,
+            allowed_suffixes=VECTOR_SUFFIXES,
+            member=request.geometry_member,
+        ) as prepared:
+            for feature in read_vector_features(prepared.data_path, layer=request.geometry_layer):
+                observed += 1
+                source_identifier, _verbatim = self.adapter.source_identifier(feature.properties)
+                if source_identifier in seen_source_ids:
+                    raise SourceContractError(
+                        f"feature {feature.sequence} duplicates source identifier "
+                        f"{source_identifier!r}"
+                    )
+                seen_source_ids.add(source_identifier)
+                normalized = normalize_geometry(
+                    feature.geometry,
+                    source_crs=feature.source_crs,
+                    adapter=self.adapter,
+                )
+                validate_feature_contract(
+                    contract,
+                    properties=feature.properties,
+                    geometry_4326=normalized.geojson_4326,
+                    geometry_type=str(normalized.geojson_4326.get("type")),
+                    sequence=feature.sequence,
+                )
+        validate_manifest_feature_count(manifest, observed)
+        return manifest
+
+    def _preflight_strict_attribute_source(
+        self, request: IngestionRequest
+    ) -> ValidatedSourceManifest | None:
+        contract = self.adapter.source_contract
+        if contract is None or request.attributes_path is None:
+            return None
+        coverage = {
+            "country": "US",
+            "state_codes": [self.adapter.state_code],
+            "county_fips": [self.adapter.county_fips],
+        }
+        manifest = validate_source_manifest(
+            request.attributes_path,
+            adapter_key=self.adapter.adapter_key,
+            adapter_version=self.adapter.adapter_version,
+            contract=contract,
+            source_uri=request.attributes_source_uri or self.adapter.dataset.source_url,
+            coverage=coverage,
+            coverage_complete=False,
+            effective_date=request.effective_date,
+        )
+        artifact = describe_artifact(
+            request.attributes_path,
+            effective_date=request.effective_date,
+            role="parcel_attributes_preflight",
+            source_uri=request.attributes_source_uri or self.adapter.dataset.source_url,
+        )
+        observed = 0
+        with prepare_source(
+            artifact,
+            allowed_suffixes=ATTRIBUTE_SUFFIXES,
+            member=request.attributes_member,
+        ) as prepared:
+            for properties in read_attribute_records(
+                prepared.data_path, layer=request.attributes_layer
+            ):
+                observed += 1
+                if self.adapter.attribute_join_identifier(properties) is None:
+                    raise SourceContractError(
+                        f"attribute record {observed} has no configured source identifier"
+                    )
+        validate_manifest_feature_count(manifest, observed)
+        return manifest
 
     def _read_attributes(
         self,
@@ -332,6 +512,7 @@ class IngestionPipeline:
         properties: Mapping[str, Any],
         geometry: Mapping[str, Any] | None,
         source_crs: str | None,
+        attribute_contributed_fields: tuple[str, ...] = (),
     ) -> NormalizedParcel:
         normalized_geometry = normalize_geometry(
             geometry, source_crs=source_crs, adapter=self.adapter
@@ -351,7 +532,12 @@ class IngestionPipeline:
             market_value=attributes["market_value"],
             appraised_value=attributes["appraised_value"],
             assessed_value=attributes["assessed_value"],
-            raw_attributes=json_safe_mapping(properties),
+            land_value=attributes["land_value"],
+            improvement_value=attributes["improvement_value"],
+            building_count=attributes["building_count"],
+            agricultural_exemption=attributes["agricultural_exemption"],
+            raw_attributes=json_safe_mapping(self.adapter.safe_source_attributes(properties)),
+            attribute_contributed_fields=attribute_contributed_fields,
             geometry_was_repaired=normalized_geometry.repaired,
             source_crs=normalized_geometry.source_crs,
         )
@@ -365,6 +551,18 @@ class ParcelRejectionError(ValueError):
 
 class RejectionThresholdExceeded(RuntimeError):
     pass
+
+
+def _source_bundle_fingerprint(geometry_checksum: str, attribute_checksum: str | None) -> str:
+    if attribute_checksum is None:
+        # This matches migration 006's legacy geometry-only backfill.
+        return geometry_checksum
+    payload = json.dumps(
+        {"geometry": geometry_checksum, "attributes": attribute_checksum},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode()).hexdigest()
 
 
 def _optional_text(value: Any) -> str | None:
