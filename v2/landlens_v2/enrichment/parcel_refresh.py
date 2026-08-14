@@ -21,7 +21,7 @@ from sqlalchemy import (
     true,
     update,
 )
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.dialects.postgresql import UUID, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from landlens_v2.db.advisory_lock import (
@@ -62,6 +62,12 @@ from landlens_v2.enrichment.metric_definitions import validate_metric_definition
 REFRESH_VERSION = "parcel-screen-v2.1"
 REFRESH_CODE_VERSION = "landlens-v2-parcel-refresh-2026-08-13.4"
 PARCEL_METRIC_METHODOLOGY = "Set-based PostGIS intersection against configured spatial layer."
+
+
+def _uuid_literal(value):
+    """Bind UUID values with an explicit PostgreSQL type inside nested SELECTs."""
+
+    return literal(value, type_=UUID(as_uuid=True))
 
 
 def _normalized_scope(state_code: str, county_fips: str) -> tuple[str, str]:
@@ -230,6 +236,39 @@ def parcel_refresh_fingerprint(manifest: dict) -> str:
     ).hexdigest()
 
 
+def _parcel_metric_insert_statement(rows, value_column: str):
+    """Build a bulk metric insert with a distinct database UUID for every row.
+
+    SQLAlchemy evaluates Python-side defaults once for INSERT ... SELECT, which
+    would broadcast one uuid.uuid4() value across the entire result set. Keep
+    UUID creation inside PostgreSQL and disable implicit client defaults so this
+    invariant holds for every parcel metric bulk materialization.
+    """
+
+    source = rows.subquery("parcel_metric_rows")
+    columns = list(source.c)
+    identified_rows = select(
+        func.gen_random_uuid().label("id"),
+        cast(columns[0], ParcelMetric.parcel_snapshot_id.type),
+        cast(columns[1], ParcelMetric.metric_definition_id.type),
+        cast(columns[2], getattr(ParcelMetric, value_column).type),
+        cast(columns[3], ParcelMetric.calculation_version.type),
+        cast(columns[4], ParcelMetric.evidence_id.type),
+    )
+    return insert(ParcelMetric).from_select(
+        [
+            "id",
+            "parcel_snapshot_id",
+            "metric_definition_id",
+            value_column,
+            "calculation_version",
+            "evidence_id",
+        ],
+        identified_rows,
+        include_defaults=False,
+    )
+
+
 def constraint_metric_rows_statement(
     layer_id,
     metric_definition_id,
@@ -257,10 +296,10 @@ def constraint_metric_rows_statement(
     statement = (
         select(
             ParcelSnapshot.id.label("parcel_snapshot_id"),
-            literal(metric_definition_id).label("metric_definition_id"),
+            _uuid_literal(metric_definition_id).label("metric_definition_id"),
             value.label("numeric_value"),
             literal(version).label("calculation_version"),
-            literal(evidence_id).label("evidence_id"),
+            _uuid_literal(evidence_id).label("evidence_id"),
         )
         .select_from(Parcel)
         .join(ParcelSnapshot, Parcel.current_snapshot_id == ParcelSnapshot.id)
@@ -338,10 +377,10 @@ def nearest_metric_rows_statement(
     return (
         select(
             ParcelSnapshot.id,
-            literal(metric_definition_id),
+            _uuid_literal(metric_definition_id),
             distance_value,
             literal(version),
-            literal(evidence_id),
+            _uuid_literal(evidence_id),
         )
         .select_from(Parcel)
         .join(ParcelSnapshot, Parcel.current_snapshot_id == ParcelSnapshot.id)
@@ -702,16 +741,7 @@ async def _execute_refresh(
             state_code=state_code,
             county_fips=county_fips,
         )
-        statement = insert(ParcelMetric).from_select(
-            [
-                "parcel_snapshot_id",
-                "metric_definition_id",
-                "numeric_value",
-                "calculation_version",
-                "evidence_id",
-            ],
-            rows,
-        )
+        statement = _parcel_metric_insert_statement(rows, "numeric_value")
         statement = statement.on_conflict_do_update(
             index_elements=[
                 ParcelMetric.parcel_snapshot_id,
@@ -1112,21 +1142,15 @@ async def _refresh_derived_metrics(
                 unconstrained_evidence,
             ),
         ):
-            statement = insert(ParcelMetric).from_select(
-                [
-                    "parcel_snapshot_id",
-                    "metric_definition_id",
-                    "numeric_value",
-                    "calculation_version",
-                    "evidence_id",
-                ],
+            statement = _parcel_metric_insert_statement(
                 select(
                     base.c.snapshot_id,
-                    literal(definition.id),
+                    _uuid_literal(definition.id),
                     value,
                     literal(version),
-                    literal(evidence.id),
+                    _uuid_literal(evidence.id),
                 ).where(base.c.gis_acres.is_not(None), base.c.gis_acres > 0),
+                "numeric_value",
             )
             await session.execute(
                 statement.on_conflict_do_update(
@@ -1225,10 +1249,10 @@ async def _refresh_context_layer(
         rows = (
             select(
                 ParcelSnapshot.id,
-                literal(definition.id),
+                _uuid_literal(definition.id),
                 value,
                 literal(version),
-                literal(evidence_id),
+                _uuid_literal(evidence_id),
             )
             .select_from(Parcel)
             .join(ParcelSnapshot, Parcel.current_snapshot_id == ParcelSnapshot.id)
@@ -1245,16 +1269,7 @@ async def _refresh_context_layer(
                 and layer.configuration.get("coverage_complete") is True
                 else rows.join(SpatialFeature, join_condition)
             ).group_by(ParcelSnapshot.id)
-    statement = insert(ParcelMetric).from_select(
-        [
-            "parcel_snapshot_id",
-            "metric_definition_id",
-            value_column,
-            "calculation_version",
-            "evidence_id",
-        ],
-        rows,
-    )
+    statement = _parcel_metric_insert_statement(rows, value_column)
     await session.execute(
         statement.on_conflict_do_update(
             index_elements=[
@@ -1319,10 +1334,10 @@ async def _refresh_completeness(
     rows = (
         select(
             ParcelSnapshot.id,
-            literal(definition.id),
+            _uuid_literal(definition.id),
             covered,
             literal(version),
-            literal(evidence.id),
+            _uuid_literal(evidence.id),
         )
         .select_from(Parcel)
         .join(ParcelSnapshot, Parcel.current_snapshot_id == ParcelSnapshot.id)
@@ -1331,16 +1346,7 @@ async def _refresh_completeness(
             applicable_count > 0,
         )
     )
-    statement = insert(ParcelMetric).from_select(
-        [
-            "parcel_snapshot_id",
-            "metric_definition_id",
-            "numeric_value",
-            "calculation_version",
-            "evidence_id",
-        ],
-        rows,
-    )
+    statement = _parcel_metric_insert_statement(rows, "numeric_value")
     await session.execute(
         statement.on_conflict_do_update(
             index_elements=[
@@ -1429,12 +1435,13 @@ async def _refresh_unimproved_proxy(
                 "details",
             ],
             evidence_rows,
+            include_defaults=False,
         )
     )
     rows = (
         select(
             ParcelSnapshot.id,
-            literal(definition.id),
+            _uuid_literal(definition.id),
             value,
             literal(version),
             Evidence.id,
@@ -1458,16 +1465,7 @@ async def _refresh_unimproved_proxy(
             | (ParcelSnapshot.building_count.is_not(None)),
         )
     )
-    statement = insert(ParcelMetric).from_select(
-        [
-            "parcel_snapshot_id",
-            "metric_definition_id",
-            "numeric_value",
-            "calculation_version",
-            "evidence_id",
-        ],
-        rows,
-    )
+    statement = _parcel_metric_insert_statement(rows, "numeric_value")
     await session.execute(
         statement.on_conflict_do_update(
             index_elements=[

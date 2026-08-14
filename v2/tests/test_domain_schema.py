@@ -91,6 +91,16 @@ def test_county_parcel_inventory_has_constant_time_release_token() -> None:
     assert "adapter_identity ->> 'county_fips'" in migration
 
 
+def test_parcel_inventory_publication_timestamp_uses_job_completion_time() -> None:
+    migration = (
+        Path(__file__).parents[1] / "migrations" / "014_parcel_inventory_publication_timestamp.sql"
+    ).read_text()
+    assert "coalesce(NEW.finished_at, clock_timestamp())" in migration
+    assert "SET published_at = job.finished_at" in migration
+    assert "job.id = revision.last_ingestion_job_id" in migration
+    assert "revision.published_at IS DISTINCT FROM job.finished_at" in migration
+
+
 def test_dataset_coverage_scope_is_normalized_and_indexed() -> None:
     table = Base.metadata.tables["source_dataset_coverage_scope"]
     assert {"dataset_id", "state_code", "county_fips"} <= set(table.columns.keys())

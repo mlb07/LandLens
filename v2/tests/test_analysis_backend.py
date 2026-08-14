@@ -3,10 +3,12 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, PropertyMock
 
 import httpx
 import pytest
+from geoalchemy2.elements import WKBElement
 from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import JSONB
@@ -30,6 +32,7 @@ from landlens_v2.db.models import (
     SpatialLayer,
 )
 from landlens_v2.db.session import Settings
+from landlens_v2.enrichment import parcel_refresh as parcel_refresh_module
 from landlens_v2.enrichment import repository as enrichment_repository
 from landlens_v2.enrichment.calculations import (
     constraint_output_unit,
@@ -726,8 +729,28 @@ def test_assembly_geometry_sql_does_not_join_ownership() -> None:
     )
     assert "ST_UnaryUnion" in sql
     assert "ST_Collect" in sql
+    assert "ST_Area(CAST(site_assembly.geometry AS geography" in sql
+    assert "ST_NumGeometries(site_assembly.geometry)" in sql
+    assert "ST_GeogFromText" not in sql
     assert "parcel_ownership" not in sql
     assert "sum(parcel_snapshot.appraisal_acres)" in sql
+
+
+def test_intersection_area_keeps_materialized_ewkb_out_of_geography_text_parser() -> None:
+    geometry = WKBElement(
+        "0106000020E610000001000000010300000001000000040000000000000000000000"
+        "0000000000000000000000000000F03F0000000000000000000000000000F03F0000"
+        "000000000000000000000000000000",
+        extended=True,
+    )
+    sql = str(
+        enrichment_repository.site_intersection_area_statement([uuid.uuid4()], geometry).compile(
+            dialect=postgresql.dialect()
+        )
+    )
+    assert "ST_GeomFromEWKB" in sql
+    assert "CAST(site_intersection.geometry AS geography" in sql
+    assert "ST_GeogFromText" not in sql
 
 
 def test_ownership_aggregation_is_separate_and_distinct() -> None:
@@ -1291,6 +1314,29 @@ async def test_unimproved_proxy_persists_snapshot_evidence_and_contribution() ->
     assert "INSERT INTO evidence" in sql
     assert "INSERT INTO parcel_metric_contribution" in sql
     assert "evidence_id" in sql
+    parcel_metric_insert = next(
+        str(call.args[0].compile(dialect=postgresql.dialect()))
+        for call in session.execute.await_args_list
+        if "INSERT INTO parcel_metric (" in str(call.args[0].compile(dialect=postgresql.dialect()))
+    )
+    assert "INSERT INTO parcel_metric (id, parcel_snapshot_id" in parcel_metric_insert
+    assert "SELECT gen_random_uuid() AS id" in parcel_metric_insert
+    evidence_insert = next(
+        str(call.args[0].compile(dialect=postgresql.dialect()))
+        for call in session.execute.await_args_list
+        if "INSERT INTO evidence (" in str(call.args[0].compile(dialect=postgresql.dialect()))
+    )
+    assert "INSERT INTO evidence (id, subject_type" in evidence_insert
+    assert "SELECT gen_random_uuid() AS gen_random_uuid_1" in evidence_insert
+
+
+def test_bulk_uuid_primary_key_insert_selects_are_centralized_on_database_ids() -> None:
+    source = Path(parcel_refresh_module.__file__).read_text()
+    # ParcelMetric is the only UUID-PK target with several bulk call sites; all
+    # of them must route through the single per-row database UUID builder.
+    assert source.count("insert(ParcelMetric).from_select(") == 1
+    assert 'func.gen_random_uuid().label("id")' in source
+    assert "literal(uuid.uuid4())" not in source
 
 
 @pytest.mark.asyncio

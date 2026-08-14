@@ -8,7 +8,7 @@ from decimal import Decimal
 from typing import Any
 
 from geoalchemy2 import Geography
-from sqlalchemy import func, select
+from sqlalchemy import cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from landlens_v2.api.errors import ConflictError, NotFoundError, ValidationError
@@ -115,7 +115,7 @@ async def _metric_definition(
 
 
 def site_geometry_statement(site_id: uuid.UUID):
-    return (
+    assembly = (
         select(
             func.ST_Multi(func.ST_UnaryUnion(func.ST_Collect(ParcelSnapshot.geometry))).label(
                 "geometry"
@@ -128,6 +128,41 @@ def site_geometry_statement(site_id: uuid.UUID):
         .join(ParcelSnapshot, SiteParcel.included_snapshot_id == ParcelSnapshot.id)
         .where(SiteParcel.site_id == site_id)
         .group_by(SiteParcel.site_id)
+        .subquery("site_assembly")
+    )
+    return select(
+        assembly.c.geometry,
+        assembly.c.parcel_count,
+        assembly.c.appraisal_acres,
+        assembly.c.appraisal_count,
+        (
+            func.ST_Area(cast(assembly.c.geometry, Geography(srid=4326)))
+            * float(ACRES_PER_SQUARE_METER)
+        ).label("gross_acres"),
+        (func.ST_NumGeometries(assembly.c.geometry) == 1).label("is_contiguous"),
+    )
+
+
+def site_intersection_area_statement(layer_ids: list[uuid.UUID], geometry: Any):
+    intersection = (
+        select(
+            func.ST_UnaryUnion(
+                func.ST_Collect(func.ST_Intersection(SpatialFeature.geometry, geometry))
+            ).label("geometry")
+        )
+        .select_from(SpatialFeature)
+        .where(
+            SpatialFeature.layer_id.in_(layer_ids),
+            func.ST_Intersects(SpatialFeature.geometry, geometry),
+        )
+        .subquery("site_intersection")
+    )
+    return select(
+        intersection.c.geometry.is_not(None).label("has_intersection"),
+        (
+            func.ST_Area(cast(intersection.c.geometry, Geography(srid=4326)))
+            * float(ACRES_PER_SQUARE_METER)
+        ).label("intersection_acres"),
     )
 
 
@@ -302,17 +337,15 @@ async def _enrich_site(
     geometry_row = (await session.execute(site_geometry_statement(site_id))).first()
     if geometry_row is None or geometry_row.geometry is None:
         raise ValidationError("A site must contain at least one parcel before enrichment")
-    geometry, parcel_count, appraisal_sum, appraisal_count = geometry_row
+    (
+        geometry,
+        parcel_count,
+        appraisal_sum,
+        appraisal_count,
+        gross_acres,
+        is_contiguous,
+    ) = geometry_row
     party_count, owner_text_count = (await session.execute(site_ownership_statement(site_id))).one()
-
-    gross_acres = await session.scalar(
-        select(
-            func.ST_Area(func.cast(geometry, Geography(srid=4326))) * float(ACRES_PER_SQUARE_METER)
-        )
-    )
-    is_contiguous = await session.scalar(
-        select(func.ST_NumGeometries(func.ST_Multi(geometry)) == 1)
-    )
     snapshot_ids = list(
         await session.scalars(
             select(SiteParcel.included_snapshot_id)
@@ -417,16 +450,9 @@ async def _enrich_site(
             for record, artifact in contributing_rows
         ]
         first_record = contributing_records[0] if contributing_records else None
-        clipped = await session.scalar(
-            select(
-                func.ST_UnaryUnion(
-                    func.ST_Collect(func.ST_Intersection(SpatialFeature.geometry, geometry))
-                )
-            ).where(
-                SpatialFeature.layer_id == layer.id,
-                func.ST_Intersects(SpatialFeature.geometry, geometry),
-            )
-        )
+        has_intersection, intersection_acres = (
+            await session.execute(site_intersection_area_statement([layer.id], geometry))
+        ).one()
         feature_attributes: list[dict[str, Any]] = []
         if aggregation in {"value", "first_text"}:
             feature_attributes = list(
@@ -539,13 +565,8 @@ async def _enrich_site(
                     "status": "missing_geography_partition",
                     "interpretation": "unknown_without_full_site_geographic_coverage",
                 }
-            elif clipped is not None:
-                acres = await session.scalar(
-                    select(
-                        func.ST_Area(func.cast(clipped, Geography(srid=4326)))
-                        * float(ACRES_PER_SQUARE_METER)
-                    )
-                )
+            elif has_intersection:
+                acres = intersection_acres
                 numeric_value = constraint_scalar_value(
                     acres,
                     gross_acres,
@@ -594,13 +615,8 @@ async def _enrich_site(
                 if distance is not None:
                     numeric_value = Decimal(str(distance))
                     context_value = float(distance)
-            elif aggregation == "overlap_percent" and clipped is not None:
-                overlap_acres = await session.scalar(
-                    select(
-                        func.ST_Area(func.cast(clipped, Geography(srid=4326)))
-                        * float(ACRES_PER_SQUARE_METER)
-                    )
-                )
+            elif aggregation == "overlap_percent" and has_intersection:
+                overlap_acres = intersection_acres
                 context_value = min(float(overlap_acres) / float(gross_acres) * 100, 100)
                 numeric_value = Decimal(str(context_value))
             elif aggregation == "count":
@@ -723,25 +739,15 @@ async def _enrich_site(
         if layer.is_constraint and layer.configuration.get("coverage_complete") is not True
     ]
     if applicable_constraint_layers and not incomplete_constraint_layers:
-        unique_geometry = await session.scalar(
-            select(
-                func.ST_UnaryUnion(
-                    func.ST_Collect(func.ST_Intersection(SpatialFeature.geometry, geometry))
+        has_unique_intersection, calculated_unique_acres = (
+            await session.execute(
+                site_intersection_area_statement(
+                    [layer.id for layer in applicable_constraint_layers], geometry
                 )
             )
-            .select_from(SpatialFeature)
-            .where(
-                SpatialFeature.layer_id.in_([layer.id for layer in applicable_constraint_layers]),
-                func.ST_Intersects(SpatialFeature.geometry, geometry),
-            )
-        )
-        if unique_geometry is not None:
-            unique_acres = await session.scalar(
-                select(
-                    func.ST_Area(func.cast(unique_geometry, Geography(srid=4326)))
-                    * float(ACRES_PER_SQUARE_METER)
-                )
-            )
+        ).one()
+        if has_unique_intersection:
+            unique_acres = calculated_unique_acres
         else:
             unique_acres = 0.0
 
