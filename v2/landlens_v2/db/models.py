@@ -562,7 +562,7 @@ class ParcelMetricRefreshJob(UuidPrimaryKeyMixin, TimestampMixin, Base):
 
 
 class ParcelInventoryRevision(Base):
-    """O(1) county release token advanced by successful canonical publications."""
+    """O(1) county release token timestamped at its ingestion job's completion."""
 
     __tablename__ = "parcel_inventory_revision"
 
