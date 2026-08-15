@@ -1135,7 +1135,7 @@ function App() {
             <div className="coordinates"><span>LAT</span>{coordinates.lat.toFixed(6)}</div>
             <div className="coordinates"><span>LNG</span>{coordinates.lng.toFixed(6)}</div>
             <button onClick={showResults}>View results <ChevronRight size={15} /></button>
-          </div> : <div className="map-site-strip map-start-strip"><div className="selected-coordinate-icon"><MousePointer2 size={18} /></div><div><span>{explorationArea ? `Exploring ZIP ${explorationArea.zipCode}` : 'No site selected'}</span><strong>{explorationArea ? `${explorationArea.countyName} is outlined` : 'Search an address or click a parcel to begin'}</strong><small>{explorationArea ? 'Zoom in and click the exact parcel you want to screen.' : 'A ZIP outlines its county; your state capital is only the starting viewport.'}</small></div></div>}
+          </div> : <div className="map-site-strip map-start-strip"><div className="selected-coordinate-icon"><MousePointer2 size={18} /></div><div><span>{explorationArea ? `Exploring ZIP ${explorationArea.zipCode}` : 'No site selected'}</span><strong>{explorationArea ? `${explorationArea.countyName} is outlined` : 'Search an address or click a parcel to begin'}</strong><small>{explorationArea ? 'Zoom in and click the exact parcel you want to screen.' : 'A ZIP outlines its area; the default map center is not a screened site.'}</small></div></div>}
           {hasSelection && <SiteAssemblyPanel parcel={parcel} parcels={parcelAssembly} onAdd={addCurrentParcel} onRemove={removeAssembledParcel} onClear={clearParcelAssembly} />}
         </div>
 
@@ -1196,9 +1196,9 @@ function StartPanel({ stateName }: { stateName: string }) {
       <div className="selection-empty-icon"><MapPin size={24} /></div>
       <span className="eyebrow">Start a site screen</span>
       <h1>Choose a real parcel</h1>
-      <p>The map opens at the {stateName} state capital for orientation. LandLens will not score or save anything until you choose your site.</p>
+      <p>The map opens at the {stateName} capital or map center for orientation. LandLens will not score or save anything until you choose your site.</p>
       <ol>
-        <li><Search size={17} /><div><strong>Find the land</strong><span>A ZIP outlines its county. Then zoom in and click a parcel, or search a full address.</span></div></li>
+        <li><Search size={17} /><div><strong>Find the land</strong><span>A ZIP outlines its county, county equivalent, or territory. Then zoom in and click a parcel, or search a full address.</span></div></li>
         <li><ShieldCheck size={17} /><div><strong>Wait for public sources</strong><span>Parcel, hazard, infrastructure, and local-rule checks run automatically.</span></div></li>
         <li><CheckCircle2 size={17} /><div><strong>Decide what advances</strong><span>Review blockers, screened net acres, economics, and next diligence.</span></div></li>
       </ol>

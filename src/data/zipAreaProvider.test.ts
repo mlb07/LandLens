@@ -31,7 +31,7 @@ describe('nationwide ZIP county navigation', () => {
     const result = await fetchZipCountyArea('77441')
 
     expect(result).toMatchObject({
-      zipCode: '77441', countyName: 'Fort Bend County', countyFips: '48157', stateCode: 'TX', stateName: 'Texas',
+      kind: 'county', zipCode: '77441', countyName: 'Fort Bend County', countyFips: '48157', stateCode: 'TX', stateName: 'Texas',
       center: { lat: 29.6954945, lng: -95.908937 }, source: 'U.S. Census Bureau TIGERweb',
     })
     expect(result.boundary.geometry).toEqual(countyGeometry)
@@ -57,6 +57,30 @@ describe('nationwide ZIP county navigation', () => {
 
     expect(result).toMatchObject({ zipCode: '00501', countyName: 'Nassau County', stateCode: 'NY' })
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('recognizes Washington, D.C. as a nationwide ZIP jurisdiction', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      type: 'FeatureCollection',
+      features: [{ type: 'Feature', properties: { GEOID: '11001', STATE: '11', COUNTY: '001', NAME: 'District of Columbia' }, geometry: countyGeometry }],
+    }), { headers: { 'Content-Type': 'application/json' } })))
+
+    await expect(fetchCountyAreaForPoint('20001', { lat: 38.91, lng: -77.018 })).resolves.toMatchObject({
+      kind: 'county', countyName: 'District of Columbia', stateCode: 'DC', stateName: 'District of Columbia',
+    })
+  })
+
+  it('uses the territory boundary when Census publishes no county equivalent', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      type: 'FeatureCollection', features: [],
+    }), { headers: { 'Content-Type': 'application/json' } })))
+
+    const result = await fetchCountyAreaForPoint('96799', { lat: -14.2756, lng: -170.702 })
+
+    expect(result).toMatchObject({
+      kind: 'territory', countyName: 'American Samoa', countyFips: '60', stateCode: 'AS', stateName: 'American Samoa',
+    })
+    expect(['Polygon', 'MultiPolygon']).toContain(result.boundary.geometry.type)
   })
 
   it('fails honestly when a ZIP has no Census land-area centroid', async () => {
