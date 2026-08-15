@@ -22,7 +22,7 @@ The product is designed around three principles:
 
 ## What it does
 
-- Screens all 50 states with nationwide ZIP navigation, parcel selection, and official map layers. A five-digit ZIP outlines and fits the county containing its official Census ZIP-area center without selecting or scoring an arbitrary parcel; the user then zooms in and clicks the intended parcel.
+- Screens all 50 states with nationwide ZIP navigation, parcel selection, and official map layers. ZIP navigation also recognizes Washington, D.C. and the five inhabited U.S. territories. A five-digit ZIP outlines and fits the county, county equivalent, or territory containing its official Census ZIP-area center without selecting or scoring an arbitrary parcel; the user then zooms in and clicks the intended parcel.
 - Connects 59 verified public parcel adapters: 34 statewide/statewide-mosaic sources plus explicit county or city coverage in the remaining states, including the official Fort Bend County service.
 - Evaluates floodplain, wetlands, slope, soils, drainage, easements/ROW, contamination, critical habitat, setbacks, access, utilities, zoning, regional hazards, and market context when sources are available.
 - Builds a parcel-wide screening envelope without double-counting overlapping spatial constraints.

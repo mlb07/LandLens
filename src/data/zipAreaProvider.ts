@@ -1,6 +1,6 @@
 import type { Feature, MultiPolygon, Polygon } from 'geojson'
 import { externalRequest } from './externalRequest'
-import { stateDefinitions } from './states'
+import { findStateForPoint, getStateFeature, stateDefinitions } from './states'
 import type { Coordinates } from '../types/site'
 
 const ZCTA_QUERY_URL = 'https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/PUMA_TAD_TAZ_UGA_ZCTA/MapServer/1/query'
@@ -17,7 +17,7 @@ interface CensusFeatureCollection {
 }
 
 export interface CountyExplorationArea {
-  kind: 'county'
+  kind: 'county' | 'territory'
   zipCode: string
   countyName: string
   countyFips: string
@@ -48,6 +48,21 @@ function validBoundary(geometry: unknown): geometry is Polygon | MultiPolygon {
   if (!geometry || typeof geometry !== 'object') return false
   const candidate = geometry as { type?: unknown; coordinates?: unknown }
   return (candidate.type === 'Polygon' || candidate.type === 'MultiPolygon') && Array.isArray(candidate.coordinates)
+}
+
+function territoryForZip(zipCode: string) {
+  const code = zipCode === '96799'
+    ? 'AS'
+    : /^9695[0-2]$/.test(zipCode)
+      ? 'MP'
+      : /^969(?:1\d|2\d|3[0-2])$/.test(zipCode)
+        ? 'GU'
+        : /^008\d{2}$/.test(zipCode)
+          ? 'VI'
+          : /^(?:006|007|009)\d{2}$/.test(zipCode)
+            ? 'PR'
+            : undefined
+  return code ? stateDefinitions.find((candidate) => candidate.code === code) : undefined
 }
 
 async function getFeatureCollection(url: URL, signal?: AbortSignal): Promise<CensusFeatureCollection> {
@@ -88,7 +103,24 @@ export async function fetchCountyAreaForPoint(
   const countyName = typeof properties?.NAME === 'string' ? properties.NAME.trim() : ''
   const state = stateDefinitions.find((candidate) => candidate.fips === stateFips)
   if (!feature || !validBoundary(feature.geometry) || !state || !/^\d{5}$/.test(countyFips) || !countyName) {
-    throw new ZipAreaUnavailableError('No current U.S. county boundary was found for that ZIP location.')
+    // Some island ZIP-area centroids fall in surrounding water after Census
+    // generalization. Territory ZIP prefixes are unambiguous once a real ZCTA
+    // has already been found, so use them before point-in-polygon fallback.
+    const territory = territoryForZip(zipCode) ?? findStateForPoint(center)
+    if (!territory || !['AS', 'GU', 'MP', 'PR', 'VI'].includes(territory.code)) {
+      throw new ZipAreaUnavailableError('No current U.S. county or territory boundary was found for that ZIP location.')
+    }
+    return {
+      kind: 'territory',
+      zipCode,
+      countyName: territory.name,
+      countyFips: territory.fips,
+      stateCode: territory.code,
+      stateName: territory.name,
+      center,
+      boundary: getStateFeature(territory.code),
+      source: 'U.S. Census Bureau TIGERweb',
+    }
   }
 
   return {

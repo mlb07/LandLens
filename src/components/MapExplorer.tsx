@@ -310,7 +310,7 @@ export function MapExplorer({ stateCode, coordinates, selected, explorationArea,
       {explorationArea && !selected && (
         <div className="area-map-status" title={explorationArea.source}>
           <MapPin size={15} />
-          <span><strong>{explorationArea.countyName}</strong>ZIP {explorationArea.zipCode} · county outlined</span>
+          <span><strong>{explorationArea.countyName}</strong>ZIP {explorationArea.zipCode} · {explorationArea.kind} outlined</span>
         </div>
       )}
       {activeScreeningLayers.length > 0 && (
@@ -331,7 +331,7 @@ export function MapExplorer({ stateCode, coordinates, selected, explorationArea,
           </div>
         </div>
       )}
-      <div className="map-instruction"><LocateFixed size={15} /> {explorationArea && !selected ? 'County outlined · zoom in and click a parcel' : 'Pan to explore · click land to select and screen'}</div>
+      <div className="map-instruction"><LocateFixed size={15} /> {explorationArea && !selected ? 'Area outlined · zoom in and click a parcel' : 'Pan to explore · click land to select and screen'}</div>
       <MapContainer ref={mapRef} center={[coordinates.lat, coordinates.lng]} zoom={6} minZoom={3} className="main-map" zoomControl worldCopyJump>
         {layer === 'street' ? (
           <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · State boundaries: U.S. Census Bureau' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
