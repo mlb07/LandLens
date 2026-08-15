@@ -78,6 +78,22 @@ test.beforeEach(async ({ page }, testInfo) => {
     if (parsed.hostname === 'nominatim.openstreetmap.org') {
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify([{ display_name: '101 Main Street, Austin, Texas, United States', lat: '30.2672', lon: '-97.7431' }]) })
     }
+    if (parsed.hostname === 'tigerweb.geo.census.gov' && parsed.pathname.endsWith('/PUMA_TAD_TAZ_UGA_ZCTA/MapServer/1/query')) {
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({
+        type: 'FeatureCollection',
+        features: [{ type: 'Feature', properties: { GEOID: '77441', CENTLAT: '+29.6954945', CENTLON: '-095.9089370' }, geometry: null }],
+      }) })
+    }
+    if (parsed.hostname === 'tigerweb.geo.census.gov' && parsed.pathname.endsWith('/State_County/MapServer/1/query')) {
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({
+        type: 'FeatureCollection',
+        features: [{
+          type: 'Feature',
+          properties: { GEOID: '48157', STATE: '48', COUNTY: '157', NAME: 'Fort Bend County' },
+          geometry: { type: 'Polygon', coordinates: [[[-96.1, 29.25], [-95.41, 29.25], [-95.41, 29.8], [-96.1, 29.8], [-96.1, 29.25]]] },
+        }],
+      }) })
+    }
     // Map tiles are visual-only for this workflow; every data provider gets a
     // safe empty response so the test exercises the UI, not live API uptime.
     if (/tile\.openstreetmap\.org/.test(url)) return route.abort()
@@ -142,4 +158,24 @@ test('anonymous visitors can save a portfolio on their device', async ({ page })
 
   await page.getByRole('button', { name: /Saved sites/i }).click()
   await expect(page.locator('.site-name-cell').filter({ hasText: 'Anonymous screening tract' })).toBeVisible()
+})
+
+test('a ZIP outlines its county before the user chooses a parcel', async ({ page }) => {
+  const parcelLookups: string[] = []
+  page.on('request', (request) => {
+    if (request.url().includes('/parcels/at?')) parcelLookups.push(request.url())
+  })
+
+  await page.goto('/')
+  await page.getByRole('textbox', { name: 'Search Texas location' }).fill('77441')
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+
+  await expect(page.locator('.area-map-status')).toContainText('Fort Bend County')
+  await expect(page.locator('.map-site-strip')).toContainText('Exploring ZIP 77441')
+  await expect(page.locator('.map-site-strip')).toContainText('Zoom in and click the exact parcel')
+  await expect(page.getByRole('tab', { name: 'Analysis' })).toBeDisabled()
+  expect(parcelLookups).toHaveLength(0)
+
+  await page.locator('.main-map').click({ position: { x: 420, y: 300 } })
+  await expect(page.locator('.map-site-strip')).toContainText('Selected site')
 })

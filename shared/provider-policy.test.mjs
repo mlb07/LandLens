@@ -15,6 +15,10 @@ describe('outbound public-provider policy', () => {
       'https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/State_County/MapServer/1/query?where=STATE%3D%2748%27&f=json',
       'GET',
     ).pathname).toMatch(/\/query$/)
+    expect(approvedProviderTarget(
+      'https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/PUMA_TAD_TAZ_UGA_ZCTA/MapServer/1/query?where=GEOID%3D%2777441%27&outFields=GEOID%2CCENTLAT%2CCENTLON&returnGeometry=false&f=geojson',
+      'GET',
+    ).pathname).toMatch(/\/query$/)
   })
 
   it('allows the official Fort Bend public parcel query and rejects the retired service', () => {
@@ -125,6 +129,20 @@ describe('outbound public-provider policy', () => {
       .toBe('sdmdataaccess.nrcs.usda.gov')
     expect(() => approvedProviderTarget('https://sdmdataaccess.nrcs.usda.gov/Tabular/post.rest/other', 'POST'))
       .toThrow('invalid-target')
+  })
+
+  it('allows only bounded, user-triggered U.S. place searches', () => {
+    expect(approvedProviderTarget(
+      'https://nominatim.openstreetmap.org/search?q=77441&format=jsonv2&limit=8&countrycodes=us&bounded=0&addressdetails=1',
+      'GET',
+    ).pathname).toBe('/search')
+    for (const target of [
+      'https://nominatim.openstreetmap.org/search?q=77441&format=jsonv2&limit=100&countrycodes=us&bounded=0&addressdetails=1',
+      'https://nominatim.openstreetmap.org/search?q=77441&format=xml&limit=8&countrycodes=us&bounded=0&addressdetails=1',
+      'https://nominatim.openstreetmap.org/search?q=77441&format=jsonv2&limit=8&countrycodes=all&bounded=0&addressdetails=1',
+      'https://nominatim.openstreetmap.org/search?q=77441&q=other&format=jsonv2&limit=8&countrycodes=us&bounded=0&addressdetails=1',
+      'https://nominatim.openstreetmap.org/reverse?lat=1&lon=1&format=jsonv2',
+    ]) expect(() => approvedProviderTarget(target, 'GET')).toThrow('invalid-target')
   })
 
   it('rejects credentials, ports, fragments, encoded separators, and non-HTTPS targets', () => {
