@@ -123,6 +123,9 @@ export function createDataProxyServer(upstreamFetch = fetch) {
       method: req.method,
       headers: {
         Accept: 'application/json',
+        ...(target.hostname === 'nominatim.openstreetmap.org'
+          ? { 'User-Agent': 'LandLens/1.0 (+https://github.com/mlb07/LandLens)' }
+          : {}),
         ...(req.headers['accept-language'] ? { 'Accept-Language': req.headers['accept-language'] } : {}),
         ...(req.method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
       },

@@ -709,6 +709,9 @@ async function dataProxy(request: Request): Promise<Response> {
       method: request.method,
       headers: {
         Accept: 'application/json',
+        ...(target.hostname === 'nominatim.openstreetmap.org'
+          ? { 'User-Agent': 'LandLens/1.0 (+https://github.com/mlb07/LandLens)' }
+          : {}),
         ...(request.headers.get('Accept-Language') ? { 'Accept-Language': request.headers.get('Accept-Language')! } : {}),
         ...(request.method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
       },

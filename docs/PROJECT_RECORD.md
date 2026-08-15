@@ -2,6 +2,14 @@
 
 This is the living source of truth for what was planned, what was decided, what was implemented, and what remains. Update it whenever project scope or implementation changes.
 
+## 2026-08-15 — Nationwide ZIP-to-county map navigation
+
+- Separated area navigation from parcel selection. A ZIP search no longer screens whichever parcel happens to contain a returned ZIP centroid.
+- Added free, keyless nationwide ZIP lookup through the Census Bureau's 2020 ZIP Code Tabulation Area reference and current TIGERweb county boundaries. The full county containing the ZIP-area center is outlined and fitted, Analysis remains disabled, and the user must zoom in and click the intended parcel before any screening begins.
+- ZIP searches can change the active state automatically. Mail-only and organization ZIPs without Census land polygons fall back to a user-triggered postal-place result and still open the containing county; the UI does not invent a ZIP polygon.
+- Added an exact proxy allowlist for the Census ZCTA layer and a bounded Nominatim search contract, including identifiable proxy requests and cached user-triggered usage.
+- Verified Fort Bend ZIP 77441 and cross-state ZIP 90210 against the live free services with no console errors. Added unit, policy, and Chromium regressions proving ZIP navigation performs no parcel lookup until the map is clicked.
+
 ## 2026-08-13 — Free local county screener and release hardening
 
 - Replaced county-code entry with State and County-name controls; Fort Bend County is the default and users never need to know a FIPS code or API URL.

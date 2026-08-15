@@ -87,6 +87,7 @@ const READ_ONLY_ARCGIS_SERVICES = new Set([
   'https://socogis.sonomacounty.ca.gov/map/rest/services/AGCOMMPublic/Sonoma_County_Parcels/FeatureServer/0',
   'https://taxmaps.traviscountytx.gov/arcgis/rest/services/Parcels/FeatureServer/0',
   'https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/Transportation/MapServer',
+  'https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/PUMA_TAD_TAZ_UGA_ZCTA/MapServer/1',
   'https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/State_County/MapServer/1',
   'https://utility.arcgis.com/usrsvcs/servers/1627519e8d3f42bcb55532d48e9a61e5/rest/services/OpenParcels/plan_parcels_open/MapServer/0',
   'https://vginmaps.vdem.virginia.gov/arcgis/rest/services/VA_Base_Layers/VA_Parcels/FeatureServer/0',
@@ -199,6 +200,28 @@ function isReadOnlyDirectRoute(target) {
   if (host === 'epqs.nationalmap.gov' && path === '/v1/json') return true
   if (host === 'geocoding.geo.census.gov' && path === '/geocoder/geographies/coordinates') return true
   if (host === 'api.census.gov' && /^\/data\/\d{4}\/(?:acs\/acs5|cb\/bps)$/.test(path)) return true
+  if (host === 'nominatim.openstreetmap.org' && path === '/search') {
+    const allowed = new Set(['q', 'format', 'limit', 'countrycodes', 'viewbox', 'bounded', 'addressdetails'])
+    const seen = new Set()
+    const values = new Map()
+    for (const [rawKey, value] of target.searchParams) {
+      const key = rawKey.toLowerCase()
+      if (!allowed.has(key) || seen.has(key)) throw new Error('invalid-target')
+      seen.add(key)
+      values.set(key, value)
+    }
+    const query = values.get('q')
+    const limit = Number(values.get('limit'))
+    const viewbox = values.get('viewbox')
+    if (
+      !query || query.length > 200 || /[\u0000-\u001f]/.test(query) ||
+      values.get('format') !== 'jsonv2' || !Number.isInteger(limit) || limit < 1 || limit > 8 ||
+      values.get('countrycodes') !== 'us' || !['0', '1'].includes(values.get('bounded')) ||
+      values.get('addressdetails') !== '1' ||
+      (viewbox !== undefined && !/^-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?$/.test(viewbox))
+    ) throw new Error('invalid-target')
+    return true
+  }
   return false
 }
 

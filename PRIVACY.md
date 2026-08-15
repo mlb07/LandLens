@@ -19,7 +19,7 @@ disabled even for authenticated workspaces until access can be authorized for a 
 
 ## Public-source requests
 
-When a visitor screens land, LandLens sends coordinates and necessary query parameters through its same-origin data proxy to the relevant registered public GIS providers. Those providers receive only the request needed for the selected screen; requests cannot be redirected through the proxy to arbitrary hosts.
+When a visitor searches or screens land, LandLens sends the user-triggered location search text, selected coordinates, and necessary query parameters through its same-origin data proxy to the relevant registered public search and GIS providers. ZIP navigation normally uses U.S. Census Bureau TIGERweb; address, city, and mail-only ZIP fallback search uses OpenStreetMap Nominatim. Those providers receive only the request needed for the selected search or screen; requests cannot be redirected through the proxy to arbitrary hosts.
 
 Public providers operate under their own privacy, logging, availability, and data-use policies. LandLens does not control those services.
 
@@ -31,4 +31,4 @@ Visitors can delete saved sites, export portfolio data, restore a backup, or cle
 
 Do not enter confidential title material, personal information, credentials, or information you are not authorized to process. LandLens is a portfolio project and preliminary research tool, not a system of record.
 
-Last updated: August 13, 2026.
+Last updated: August 15, 2026.

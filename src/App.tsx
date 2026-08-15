@@ -16,6 +16,7 @@ import { fetchRegionalHazards, type RegionalHazardData } from './data/regionalHa
 import { registerDefaultLocalAdapters } from './data/localAdapters'
 import { getStateDefinition, stateDefinitions } from './data/states'
 import { getCoverageTelemetry } from './data/coverageProvider'
+import type { CountyExplorationArea } from './data/zipAreaProvider'
 import { rescreenSites, screenBatch, type BatchScreeningResult, type BatchScreeningRow } from './data/batchScreening'
 import { beginCloudSiteOperation, deleteCloudSite, finishCloudSiteOperation, listCloudSites, mergeSitesByUpdatedAt, putCloudSite, SiteConflictError } from './data/siteRepository'
 import { connectAndEnrichV2Site, deleteCanonicalV2Site, isV2SiteBinding, type V2ScreenerParcel } from './data/v2Api'
@@ -136,6 +137,7 @@ function App() {
   const [view, setView] = useState<View>('explorer')
   const [panelTab, setPanelTab] = useState<PanelTab>('analysis')
   const [hasSelection, setHasSelection] = useState(false)
+  const [explorationArea, setExplorationArea] = useState<CountyExplorationArea | null>(null)
   const [activeStateCode, setActiveStateCode] = useState(INITIAL_STATE_CODE)
   const [coordinates, setCoordinates] = useState<Coordinates>(INITIAL_COORDINATES)
   const [inputs, setInputs] = useState<SiteInputs>({ ...EMPTY_SITE_INPUTS, location: INITIAL_STATE.name })
@@ -506,6 +508,7 @@ function App() {
     const continuingAssembly = preserveAssembly ?? (parcelAssembly.length > 0 && state.code === activeStateCode)
     const nextInputs = continuingAssembly ? inputsRef.current : { ...EMPTY_SITE_INPUTS, location: state.name }
     setHasSelection(true)
+    setExplorationArea(null)
     setActiveStateCode(state.code)
     setCoordinates(next)
     setInputs(nextInputs)
@@ -530,6 +533,38 @@ function App() {
     }
     setDirty(false)
     setPanelTab('analysis')
+  }
+
+  function exploreCountyArea(area: CountyExplorationArea) {
+    const state = getStateDefinition(area.stateCode)
+    const nextInputs = { ...EMPTY_SITE_INPUTS, location: `${area.zipCode}, ${area.countyName}` }
+    setExplorationArea(area)
+    setActiveStateCode(state.code)
+    setHasSelection(false)
+    setCoordinates(area.center)
+    setInputs(nextInputs)
+    inputsRef.current = nextInputs
+    officialDataRef.current = undefined
+    parcelRef.current = undefined
+    exactParcelRef.current = undefined
+    overlaysRef.current = null
+    hazardsRef.current = null
+    setOfficialData(undefined)
+    setParcel(undefined)
+    setParcelAssembly([])
+    setOverlays(null)
+    setHazards(null)
+    setHazardsLoading(false)
+    setOverlaysLoading(false)
+    setParcelLoading(false)
+    setAnalysisLoading(false)
+    setSourcesPending(0)
+    setAnalysis(analyzeSite(area.center, nextInputs))
+    setCurrentId(null)
+    setDirty(false)
+    setPanelTab('analysis')
+    setView('explorer')
+    setMobileMenu(false)
   }
 
   async function openScreenerParcel(candidate: V2ScreenerParcel) {
@@ -572,6 +607,7 @@ function App() {
     const nextInputs = { ...EMPTY_SITE_INPUTS, location: state.name }
     setActiveStateCode(state.code)
     setHasSelection(false)
+    setExplorationArea(null)
     setCoordinates(state.center)
     setInputs(nextInputs)
     inputsRef.current = nextInputs
@@ -767,6 +803,7 @@ function App() {
   function openSite(site: SavedSite) {
     const restoredParcel = restoreParcel(site)
     setHasSelection(true)
+    setExplorationArea(null)
     setActiveStateCode(site.stateCode)
     setCoordinates(site.coordinates)
     setInputs(site.inputs)
@@ -1090,7 +1127,7 @@ function App() {
       <main className="explorer-layout">
         <div className="map-column">
           <ErrorBoundary variant="inline" title="the map" resetKeys={[activeStateCode]}>
-            <MapExplorer key={activeStateCode} stateCode={activeStateCode} coordinates={coordinates} selected={hasSelection} parcel={parcel} assembledParcels={parcelAssembly} parcelLoading={parcelLoading} overlays={overlays} onSelect={selectCoordinates} onLocationLabel={setLocationLabel} />
+            <MapExplorer key={activeStateCode} stateCode={activeStateCode} coordinates={coordinates} selected={hasSelection} explorationArea={explorationArea} parcel={parcel} assembledParcels={parcelAssembly} parcelLoading={parcelLoading} overlays={overlays} onSelect={selectCoordinates} onExploreArea={exploreCountyArea} onLocationLabel={setLocationLabel} />
           </ErrorBoundary>
           {hasSelection ? <div className="map-site-strip">
             <div className="selected-coordinate-icon"><MapPin size={18} /></div>
@@ -1098,7 +1135,7 @@ function App() {
             <div className="coordinates"><span>LAT</span>{coordinates.lat.toFixed(6)}</div>
             <div className="coordinates"><span>LNG</span>{coordinates.lng.toFixed(6)}</div>
             <button onClick={showResults}>View results <ChevronRight size={15} /></button>
-          </div> : <div className="map-site-strip map-start-strip"><div className="selected-coordinate-icon"><MousePointer2 size={18} /></div><div><span>No site selected</span><strong>Search an address or click a parcel to begin</strong><small>Your state capital is only the map viewport—not a screened site.</small></div></div>}
+          </div> : <div className="map-site-strip map-start-strip"><div className="selected-coordinate-icon"><MousePointer2 size={18} /></div><div><span>{explorationArea ? `Exploring ZIP ${explorationArea.zipCode}` : 'No site selected'}</span><strong>{explorationArea ? `${explorationArea.countyName} is outlined` : 'Search an address or click a parcel to begin'}</strong><small>{explorationArea ? 'Zoom in and click the exact parcel you want to screen.' : 'A ZIP outlines its county; your state capital is only the starting viewport.'}</small></div></div>}
           {hasSelection && <SiteAssemblyPanel parcel={parcel} parcels={parcelAssembly} onAdd={addCurrentParcel} onRemove={removeAssembledParcel} onClear={clearParcelAssembly} />}
         </div>
 
@@ -1161,7 +1198,7 @@ function StartPanel({ stateName }: { stateName: string }) {
       <h1>Choose a real parcel</h1>
       <p>The map opens at the {stateName} state capital for orientation. LandLens will not score or save anything until you choose your site.</p>
       <ol>
-        <li><Search size={17} /><div><strong>Find the land</strong><span>Search an address, city, or ZIP—or click directly on the map.</span></div></li>
+        <li><Search size={17} /><div><strong>Find the land</strong><span>A ZIP outlines its county. Then zoom in and click a parcel, or search a full address.</span></div></li>
         <li><ShieldCheck size={17} /><div><strong>Wait for public sources</strong><span>Parcel, hazard, infrastructure, and local-rule checks run automatically.</span></div></li>
         <li><CheckCircle2 size={17} /><div><strong>Decide what advances</strong><span>Review blockers, screened net acres, economics, and next diligence.</span></div></li>
       </ol>

@@ -22,7 +22,7 @@ The product is designed around three principles:
 
 ## What it does
 
-- Screens all 50 states with state-scoped search, parcel selection, and official map layers.
+- Screens all 50 states with nationwide ZIP navigation, parcel selection, and official map layers. A five-digit ZIP outlines and fits the county containing its official Census ZIP-area center without selecting or scoring an arbitrary parcel; the user then zooms in and clicks the intended parcel.
 - Connects 59 verified public parcel adapters: 34 statewide/statewide-mosaic sources plus explicit county or city coverage in the remaining states, including the official Fort Bend County service.
 - Evaluates floodplain, wetlands, slope, soils, drainage, easements/ROW, contamination, critical habitat, setbacks, access, utilities, zoning, regional hazards, and market context when sources are available.
 - Builds a parcel-wide screening envelope without double-counting overlapping spatial constraints.
@@ -70,7 +70,7 @@ cp .env.example .env
 npm run dev
 ```
 
-The Census API key in `.env` is optional. Without it, ACS population and BPS permit trends are shown as unavailable rather than estimated. `VITE_V2_API_URL` is optional for public lookup: when configured, the browser prefers ingested canonical parcels and falls back to the existing public-adapter network on a miss or outage. Canonical workspace connect, enrichment, and deletion require the configured API origin.
+The Census API key in `.env` is optional. ZIP-to-county navigation uses free Census TIGERweb boundaries and needs no API key. Without a Census API key, ACS population and BPS permit trends are shown as unavailable rather than estimated. `VITE_V2_API_URL` is optional for public lookup: when configured, the browser prefers ingested canonical parcels and falls back to the existing public-adapter network on a miss or outage. Canonical workspace connect, enrichment, and deletion require the configured API origin.
 
 ### Zero-cost local V2 integration
 
