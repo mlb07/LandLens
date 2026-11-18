@@ -1,3 +1,4 @@
+import { EPA_SEWERSHED_FIELDS, EPA_SEWERSHED_URL } from '../../shared/provider-endpoints.ts'
 import type { Coordinates, DataProvenance } from '../types/site'
 import type { OfficialObservation } from './officialDataProvider'
 import { externalRequest } from './externalRequest'
@@ -89,9 +90,9 @@ export type SewerObservation = OfficialObservation<SewerData>
 
 export async function fetchSewerService(coordinates: Coordinates, signal?: AbortSignal): Promise<SewerObservation> {
   try {
-    const params = pointQuery(coordinates, 'CWNS_ID,FACILITY_NAME,Method,Mean_Prob,Source,NPDES_ID,ECHO_URL')
+    const params = pointQuery(coordinates, EPA_SEWERSHED_FIELDS)
     const data = await getJson<ArcGisFeatureSet>(
-      `https://services.arcgis.com/cJ9YHowT8TU7DUyn/arcgis/rest/services/National_Sewershed_Web_Map_Internal_WFL1/FeatureServer/8/query?${params}`,
+      `${EPA_SEWERSHED_URL}/query?${params}`,
       signal,
     )
     const attributes = data.features?.[0]?.attributes

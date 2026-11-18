@@ -23,9 +23,9 @@ describe('outbound public-provider policy', () => {
 
   it('allows the official Fort Bend public parcel query and rejects the retired service', () => {
     expect(approvedProviderTarget(
-      'https://gisweb.fbcad.org/arcgis/rest/services/Hosted/FBCAD_Public_Data/FeatureServer/0/query?f=json&returnIdsOnly=true',
+      'https://gisweb.fbcad.org/arcgis/rest/services/Hosted/FBCADPublicData/FeatureServer/0/query?f=json&returnIdsOnly=true',
       'GET',
-    ).pathname).toMatch(/\/Hosted\/FBCAD_Public_Data\/FeatureServer\/0\/query$/)
+    ).pathname).toMatch(/\/Hosted\/FBCADPublicData\/FeatureServer\/0\/query$/)
     expect(() => approvedProviderTarget(
       'https://gisweb.fortbendcountytx.gov/arcgis/rest/services/InteractiveMap/Parcels/FeatureServer/1/query?f=json',
       'GET',
@@ -33,7 +33,7 @@ describe('outbound public-provider policy', () => {
   })
 
   it('prevents public parcel queries from relaying ownership or unreviewed Fort Bend fields', () => {
-    const base = 'https://gisweb.fbcad.org/arcgis/rest/services/Hosted/FBCAD_Public_Data/FeatureServer/0/query'
+    const base = 'https://gisweb.fbcad.org/arcgis/rest/services/Hosted/FBCADPublicData/FeatureServer/0/query'
     expect(approvedProviderTarget(
       `${base}?f=geojson&where=1%3D1&outFields=uid%2Cpropnumber%2Ctotalvalue`,
       'GET',
@@ -74,7 +74,7 @@ describe('outbound public-provider policy', () => {
       '?f=geojson&objectIds=1%2C2%20OR%201%3D1&outFields=UID',
     ]) expect(() => approvedProviderTarget(`${base}${suffix}`, 'GET')).toThrow('invalid-target')
     expect(() => approvedProviderTarget(
-      'https://gisweb.fbcad.org/arcgis/rest/services/Hosted/FBCAD_Public_Data/FeatureServer/0/identify?f=json',
+      'https://gisweb.fbcad.org/arcgis/rest/services/Hosted/FBCADPublicData/FeatureServer/0/identify?f=json',
       'GET',
     )).toThrow('invalid-target')
   })

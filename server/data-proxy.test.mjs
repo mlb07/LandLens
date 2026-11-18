@@ -59,7 +59,7 @@ describe('standalone public data proxy', () => {
       }))
     const origin = await start(upstream)
     const target = encodeURIComponent(
-      'https://gisweb.fbcad.org/arcgis/rest/services/Hosted/FBCAD_Public_Data/FeatureServer/0/query?f=json&returnCountOnly=true',
+      'https://gisweb.fbcad.org/arcgis/rest/services/Hosted/FBCADPublicData/FeatureServer/0/query?f=json&returnCountOnly=true',
     )
     const declared = await fetch(`${origin}/api/data?url=${target}`)
     expect(declared.status).toBe(400)

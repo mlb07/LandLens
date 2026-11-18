@@ -288,7 +288,7 @@ const parcelAdapters: ParcelAdapter[] = [
   ),
   adapter(
     'fort-bend-county-parcels', 'TX',
-    'https://gisweb.fbcad.org/arcgis/rest/services/Hosted/FBCAD_Public_Data/FeatureServer/0',
+    'https://gisweb.fbcad.org/arcgis/rest/services/Hosted/FBCADPublicData/FeatureServer/0',
     {
       ids: ['propnumber', 'uid', 'quickrefid'],
       names: ['situs', 'legal'],
@@ -308,7 +308,7 @@ const parcelAdapters: ParcelAdapter[] = [
     },
     source(
       'Fort Bend County CAD parcel service',
-      'https://gisweb.fbcad.org/arcgis/rest/services/Hosted/FBCAD_Public_Data/FeatureServer/0',
+      'https://gisweb.fbcad.org/arcgis/rest/services/Hosted/FBCADPublicData/FeatureServer/0',
       'Biannual Fort Bend County CAD publication',
       'Fort Bend County CAD parcel geometry and appraisal attributes are public screening data, not a boundary survey, title record, or current ownership verification.',
     ),
@@ -450,9 +450,9 @@ const parcelAdapters: ParcelAdapter[] = [
   // ─── County-level and additional statewide adapters (Phases 13–14) ────
 
   // Alabama — Mobile County (Mobile County Revenue Commission)
-  adapter('alabama-mobile-county-parcels', 'AL', 'https://services8.arcgis.com/HND1NcQt6vgOGn1z/arcgis/rest/services/MCRC_Public_Parcels/FeatureServer/0',
+  adapter('alabama-mobile-county-parcels', 'AL', 'https://services8.arcgis.com/HND1NcQt6vgOGn1z/arcgis/rest/services/MCRC_Public_Parcels/FeatureServer/1',
     { ids: ['Parcel_Number', 'Account_Number', 'ParcelNo'], names: ['PropAddr1', 'PropCity'], assessorAcres: ['Acreage'], squareFeet: ['Sqft'] },
-    source('Mobile County Revenue Commission public parcels', 'https://services8.arcgis.com/HND1NcQt6vgOGn1z/arcgis/rest/services/MCRC_Public_Parcels/FeatureServer/0', 'Live Mobile County parcel service', PARTIAL_STATE_NOTE),
+    source('Mobile County Revenue Commission public parcels', 'https://services8.arcgis.com/HND1NcQt6vgOGn1z/arcgis/rest/services/MCRC_Public_Parcels/FeatureServer/1', 'Live Mobile County parcel service', PARTIAL_STATE_NOTE),
     { bounds: { south: 30.22, west: -88.42, north: 31.52, east: -87.42 } }),
 
   // Georgia — DeKalb County (metro Atlanta)
@@ -543,9 +543,9 @@ const parcelAdapters: ParcelAdapter[] = [
 
   // South Dakota — Minnehaha County (Sioux Falls area)
   adapter('south-dakota-minnehaha-county-parcels', 'SD', 'https://gis.minnehahacounty.gov/minnemap/rest/services/Parcels/MapServer/0',
-    { ids: ['TAG', 'MAP_ID', 'MRRDID'], names: ['FULL_ADDRESS'], assessorAcres: ['TOTAL_ACREAGE'], squareFeet: ['SQFT'], vintage: ['Assmnt_Year'] },
+    { ids: ['TAG', 'MAP_ID', 'MRRDID'], names: ['FULL_ADDRESS'], assessorAcres: ['TOTAL_ACREAGE'], squareFeet: ['SQFT'] },
     source('Minnehaha County South Dakota parcel service', 'https://gis.minnehahacounty.gov/minnemap/rest/services/Parcels/MapServer/0', 'Live Minnehaha County parcel service', PARTIAL_STATE_NOTE),
-    { bounds: { south: 43.20, west: -96.90, north: 43.90, east: -96.30 } }),
+    { bounds: { south: 43.20, west: -97.05, north: 44.00, east: -96.30 } }),
 
   // Wyoming — statewide parcels (Wyoming State Lands / OSLISDE)
   adapter('wyoming-statewide-parcels-2025', 'WY', 'https://gis2.statelands.wyo.gov/arcgis/rest/services/oslisde/Parcels2025/MapServer/0',

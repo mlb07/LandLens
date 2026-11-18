@@ -1,3 +1,4 @@
+import { DALLAS_ZONING_URL, EPA_SEWERSHED_URL, HOUSTON_CITY_LIMIT_URL, HOUSTON_ETJ_URL } from './provider-endpoints.ts'
 import { PARCEL_QUERY_FIELDS } from './parcel-provider-fields.mjs'
 
 /**
@@ -13,7 +14,7 @@ const READ_ONLY_ARCGIS_SERVICES = new Set([
   'https://arcweb1.ycpc.org/server/rest/services/OPEN_DATA/Parcels/FeatureServer/0',
   'https://coast.noaa.gov/arcgis/rest/services/Slr/Slr_1ft/MapServer/3',
   'https://ecos.fws.gov/arcgis/rest/services/EndangeredSpecies/CriticalHabitat/MapServer/0',
-  'https://egis.dallascityhall.com/arcgis/rest/services/Sdc_public/Zoning/MapServer',
+  DALLAS_ZONING_URL,
   'https://enterprise.firstmap.delaware.gov/arcgis/rest/services/PlanningCadastre/DE_StateParcels/FeatureServer/0',
   'https://fwspublicservices.wim.usgs.gov/wetlandsmapservice/rest/services/Wetlands/MapServer/0',
   'https://geodata.epa.gov/arcgis/rest/services/FRS/FRS/MapServer/0',
@@ -31,7 +32,7 @@ const READ_ONLY_ARCGIS_SERVICES = new Set([
   'https://gis.odf.oregon.gov/ags1/rest/services/WebMercator/TaxlotsDisplay/MapServer/0',
   'https://gis2.statelands.wyo.gov/arcgis/rest/services/oslisde/Parcels2025/MapServer/0',
   'https://gisdata.in.gov/server/rest/services/Hosted/Parcel_Boundaries_of_Indiana_Current/FeatureServer/0',
-  'https://gisweb.fbcad.org/arcgis/rest/services/Hosted/FBCAD_Public_Data/FeatureServer/0',
+  'https://gisweb.fbcad.org/arcgis/rest/services/Hosted/FBCADPublicData/FeatureServer/0',
   'https://gisweb.wycokck.org/arcgis/rest/services/UGMAPS/UGMAPS_4_V02_Parcels/MapServer/7',
   'https://hazards.fema.gov/arcgis/rest/services/public/NFHL/MapServer/28',
   'https://mapd.kcmo.org/kcgis/rest/services/AGOL/MapServer/6',
@@ -44,11 +45,12 @@ const READ_ONLY_ARCGIS_SERVICES = new Set([
   'https://maps.brla.gov/gis/rest/services/Cadastral/Tax_Parcel/MapServer/0',
   'https://mdgeodata.md.gov/imap/rest/services/PlanningCadastre/MD_ParcelBoundaries/MapServer/0',
   'https://mgis19.mdeq.ms.gov/arcgis/rest/services/GeologyParcelAndFloodGIS/Parcels_Statewide_2023/FeatureServer/3',
-  'https://mycity2.houstontx.gov/pubgis02/rest/services/HoustonMap/Administrative_Boundary/MapServer',
+  HOUSTON_CITY_LIMIT_URL,
+  HOUSTON_ETJ_URL,
   'https://nhgeodata.unh.edu/hosting/rest/services/Hosted/CAD_ParcelMosaic/FeatureServer/1',
   'https://risegis.ri.gov/hosting/rest/services/RIDEM/Tax_Parcels/MapServer/0',
   'https://services.arcgis.com/G4S1dGvn7PIgYd6Y/arcgis/rest/services/Parcels_owners/FeatureServer/0',
-  'https://services.arcgis.com/cJ9YHowT8TU7DUyn/arcgis/rest/services/National_Sewershed_Web_Map_Internal_WFL1/FeatureServer/8',
+  EPA_SEWERSHED_URL,
   'https://services.arcgis.com/cJ9YHowT8TU7DUyn/arcgis/rest/services/Water_System_Boundaries/FeatureServer/0',
   'https://services.arcgis.com/jsIt88o09Q0r1j8h/arcgis/rest/services/Current_Parcels/FeatureServer/0',
   'https://services.arcgis.com/qnjIrwR8z5Izc0ij/arcgis/rest/services/Montana_Cadastral_Framework/FeatureServer/1',
@@ -81,7 +83,7 @@ const READ_ONLY_ARCGIS_SERVICES = new Set([
   'https://services3.arcgis.com/n6uYoouQZW75n5WI/arcgis/rest/services/Wisconsin_Statewide_Parcels_DB/FeatureServer/0',
   'https://services6.arcgis.com/EbVsqZ18sv1kVJ3k/arcgis/rest/services/NYS_Tax_Parcels_Public/FeatureServer/1',
   'https://services7.arcgis.com/JMIoqakAkedEx0oU/arcgis/rest/services/DAC_Parcels/FeatureServer/0',
-  'https://services8.arcgis.com/HND1NcQt6vgOGn1z/arcgis/rest/services/MCRC_Public_Parcels/FeatureServer/0',
+  'https://services8.arcgis.com/HND1NcQt6vgOGn1z/arcgis/rest/services/MCRC_Public_Parcels/FeatureServer/1',
   'https://services9.arcgis.com/Gh9awoU677aKree0/arcgis/rest/services/Florida_Statewide_Cadastral/FeatureServer/0',
   'https://services9.arcgis.com/RHvpFAMq1mKnKjvP/arcgis/rest/services/Wildfire_Hazard_Potential_2024_USGS_view/FeatureServer/0',
   'https://socogis.sonomacounty.ca.gov/map/rest/services/AGCOMMPublic/Sonoma_County_Parcels/FeatureServer/0',
@@ -93,13 +95,6 @@ const READ_ONLY_ARCGIS_SERVICES = new Set([
   'https://vginmaps.vdem.virginia.gov/arcgis/rest/services/VA_Base_Layers/VA_Parcels/FeatureServer/0',
 ].map(normalizeService))
 
-const FORT_BEND_SERVICE = normalizeService(
-  'https://gisweb.fbcad.org/arcgis/rest/services/Hosted/FBCAD_Public_Data/FeatureServer/0',
-)
-const FORT_BEND_SAFE_FIELDS = new Set([
-  'propnumber', 'uid', 'quickrefid', 'totalvalue', 'landvalue', 'impvalue', 'situs',
-  'legal', 'yearbuilt', 'totsqftlvg', 'landsizeft', 'landsizeac', 'land_state_code',
-].map((value) => value.toLowerCase()))
 const ARCGIS_QUERY_PARAMETERS = new Set([
   'f', 'where', 'geometry', 'geometrytype', 'insr', 'outsr', 'spatialrel',
   'returngeometry', 'outfields', 'objectids', 'resultrecordcount', 'resultoffset',
@@ -163,9 +158,8 @@ function validateArcGisParameters(target) {
     .replace(/\/(?:query|identify)$/i, '').replace(/\/$/, '').toLowerCase()}`
   const parcelFields = PARCEL_QUERY_FIELDS[service]
   if (parcelFields && operation === 'identify') throw new Error('invalid-target')
-  if (service === FORT_BEND_SERVICE && operation === 'identify') throw new Error('invalid-target')
   if (operation !== 'query') return
-  if (service === FORT_BEND_SERVICE || parcelFields) {
+  if (parcelFields) {
     const where = values.get('where')?.replace(/\s+/g, '')
     if (where !== undefined && where !== '1=1') throw new Error('invalid-target')
     if (values.has('orderbyfields')) throw new Error('invalid-target')
@@ -176,16 +170,13 @@ function validateArcGisParameters(target) {
   if (outFields === undefined) {
     const identifiersOnly = values.get('returnidsonly')?.toLowerCase() === 'true'
     const countOnly = values.get('returncountonly')?.toLowerCase() === 'true'
-    if ((service === FORT_BEND_SERVICE || parcelFields) && !identifiersOnly && !countOnly) {
+    if (parcelFields && !identifiersOnly && !countOnly) {
       throw new Error('invalid-target')
     }
     return
   }
   const fields = outFields.split(',').map((value) => value.trim()).filter(Boolean)
   if (!fields.length || fields.some((field) => field === '*' || PROHIBITED_FIELD.test(field))) {
-    throw new Error('invalid-target')
-  }
-  if (service === FORT_BEND_SERVICE && fields.some((field) => !FORT_BEND_SAFE_FIELDS.has(field.toLowerCase()))) {
     throw new Error('invalid-target')
   }
   if (parcelFields) {
