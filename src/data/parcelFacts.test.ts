@@ -55,11 +55,11 @@ describe('parcel fact normalization', () => {
 describe('parcel provider contracts', () => {
   const richAdapters = getParcelProviderContracts().filter((contract) => contract.factFields.length > 0)
 
-  it('audits all 58 adapters and enriches every source that publishes usable development facts', () => {
+  it('audits all 59 adapters and enriches every source that publishes usable development facts', () => {
     const contracts = getParcelProviderContracts()
-    expect(contracts).toHaveLength(58)
+    expect(contracts).toHaveLength(59)
     expect(contracts.every((adapter) => ['enriched', 'audited-no-public-facts'].includes(adapter.factStatus))).toBe(true)
-    expect(richAdapters).toHaveLength(57)
+    expect(richAdapters).toHaveLength(58)
     expect(contracts.filter((adapter) => adapter.factStatus === 'audited-no-public-facts').map((adapter) => adapter.id)).toEqual(['kentucky-jefferson-county-parcels'])
   })
 
@@ -74,5 +74,25 @@ describe('parcel provider contracts', () => {
     for (const adapter of getParcelProviderContracts()) {
       expect(adapter.outFields.filter((field) => /owner|mail_addr|mailing|^taxpa(?:name|add|city|zip|sta)/i.test(field)), adapter.id).toEqual([])
     }
+  })
+
+  it('uses the official Fort Bend public parcel service', () => {
+    const contract = getParcelProviderContracts().find((adapter) => adapter.id === 'fort-bend-county-parcels')
+    expect(contract).toMatchObject({
+      queryUrl: 'https://gisweb.fbcad.org/arcgis/rest/services/Hosted/FBCADPublicData/FeatureServer/0/query',
+      source: 'Fort Bend County CAD parcel service',
+    })
+    expect(contract?.queryUrl).not.toContain('gisweb.fortbendcountytx.gov')
+  })
+
+  it('pins corrected live acreage and address fields for West Virginia and Ottawa County', () => {
+    const contracts = getParcelProviderContracts()
+    const westVirginia = contracts.find((item) => item.id === 'west-virginia-parcels')
+    const ottawa = contracts.find((item) => item.id === 'michigan-ottawa-county-parcels')
+
+    expect(westVirginia?.outFields).toContain('CALC_ACRE')
+    expect(westVirginia?.outFields).not.toContain('Acres_C')
+    expect(ottawa?.outFields).toContain('StreetName')
+    expect(ottawa?.outFields).not.toContain('AddressStreet')
   })
 })

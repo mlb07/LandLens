@@ -1,0 +1,54 @@
+{
+  "adapter_key": "us.tx.harris.hcad",
+  "adapter_version": "1.0.0",
+  "county_name": "Harris",
+  "state_code": "TX",
+  "county_fips": "48201",
+  "publisher": "Harris Central Appraisal District",
+  "dataset_key": "hcad_parcels",
+  "dataset_title": "Harris County Appraisal District Parcels",
+  "source_url": "https://www.gis.hctx.net/arcgis/rest/services/HCAD/Parcels/MapServer/0",
+  "license": null,
+  "coverage_description": "Harris County, Texas appraisal parcel polygons; western Harris is selected downstream by site geography",
+  "update_cadence": "published periodically by Harris County Appraisal District",
+  "limitations": [
+    "Appraisal parcel geometry is informational and is not a survey.",
+    "The source contract uses a conservative WGS84 Harris envelope plus 0.02 degree tolerance only as a wrong-county guard; it is not a county boundary or proof of complete coverage.",
+    "Stacked parcel accounts may share geometry.",
+    "Owner and mailing fields are intentionally excluded pending approved privacy and permitted-use controls.",
+    "The service does not publish an effective date through a stable machine-readable layer field; operators must record the verified release date."
+  ],
+  "identifier_namespace": "hcad.account_number",
+  "identifier_fields": ["HCAD_NUM", "acct_num"],
+  "attribute_join_fields": ["HCAD_NUM", "acct_num"],
+  "field_aliases": {
+    "appraisal_acres": ["Acreage", "acreage_1", "StatedArea"],
+    "situs_address": ["Full_Address", "SiteNumber"],
+    "legal_description": ["legal_dscr_1"],
+    "land_use_code": ["land_use", "state_class"],
+    "market_value": ["total_market_val"],
+    "appraised_value": ["total_appraised_val"],
+    "assessed_value": ["tax_value"],
+    "land_value": ["land_value"],
+    "improvement_value": ["impr_value"]
+  },
+  "source_contract": {
+    "manifest_required": true,
+    "manifest_kinds": ["arcgis_acquisition"],
+    "source_urls": ["https://www.gis.hctx.net/arcgis/rest/services/HCAD/Parcels/MapServer/0"],
+    "arcgis_layer_url": "https://www.gis.hctx.net/arcgis/rest/services/HCAD/Parcels/MapServer/0",
+    "arcgis_where": "1=1",
+    "required_fields": ["HCAD_NUM", "Acreage", "SiteNumber", "legal_dscr_1", "land_use", "total_market_val", "total_appraised_val", "tax_value"],
+    "record_equalities": {},
+    "expected_geometry_types": ["polygon"],
+    "geography": {
+      "country": "US", "state_code": "TX", "county_fips": "48201",
+      "wgs84_bounds": [-95.96, 29.49, -94.90, 30.17], "tolerance_degrees": 0.02
+    }
+  },
+  "source_crs_fallback": "EPSG:2278",
+  "area_crs": "EPSG:2278",
+  "output_crs": "EPSG:4326",
+  "acre_square_units": 43560.0,
+  "minimum_geometry_area_acres": 0.0001
+}

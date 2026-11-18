@@ -1,0 +1,21 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {"feature_id": "C-1", "class_code": "A", "owner_name": "EXCLUDED"},
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[-95.80, 29.60], [-95.79, 29.60], [-95.79, 29.61], [-95.80, 29.61], [-95.80, 29.60]]]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {"feature_id": "C-2", "class_code": "B", "mail_addr": "EXCLUDED"},
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[-95.78, 29.60], [-95.77, 29.61], [-95.78, 29.61], [-95.77, 29.60], [-95.78, 29.60]]]
+      }
+    }
+  ]
+}

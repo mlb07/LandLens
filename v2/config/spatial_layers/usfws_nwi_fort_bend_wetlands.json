@@ -1,0 +1,48 @@
+{
+  "adapter_key": "us.usfws.nwi.fort_bend.wetlands",
+  "adapter_version": "1.2.0",
+  "dataset_key": "usfws_nwi_fort_bend_wetlands",
+  "dataset_name": "National Wetlands Inventory — Fort Bend extract",
+  "publisher": "U.S. Fish and Wildlife Service",
+  "source_url": "https://documentst.ecosphere.fws.gov/wetlands/data/State-Downloads/TX_geopackage_wetlands.zip",
+  "license": "U.S. federal public data; preserve NWI source metadata and limitations",
+  "coverage": {"country": "US", "state_codes": ["TX"], "county_fips": ["48157"]},
+  "coverage_complete": false,
+  "update_cadence": "biannual according to the publisher",
+  "limitations": [
+    "NWI is screening evidence and does not establish jurisdictional wetland boundaries.",
+    "Acquire a bounded Fort Bend extract and independently validate the wetland mapping-status coverage before asserting coverage_complete.",
+    "The Fort Bend extract must be clipped from the official May 2026 Texas GeoPackage to an independently verified county boundary.",
+    "The configured WGS84 envelope and 0.02 degree tolerance are a wrong-county preflight guard, not a county boundary or completeness proof."
+  ],
+  "layer_key": "usfws.nwi.fort_bend.wetlands",
+  "layer_name": "NWI mapped wetlands and deepwater habitats",
+  "category": "constraint",
+  "metric_key": "wetlands_percent",
+  "evidence_domain": "constraints",
+  "evidence_class": "authoritative",
+  "is_constraint": true,
+  "expected_for_residential": true,
+  "freshness_days": 365,
+  "constraint_threshold": {"operator": "intersects", "reject_at_or_above_percent": 20.0},
+  "unit": "percent",
+  "value_field": null,
+  "aggregation": "overlap_percent",
+  "source_key_fields": ["NWI_ID"],
+  "retained_fields": ["NWI_ID", "ATTRIBUTE", "WETLAND_TYPE"],
+  "source_contract": {
+    "manifest_required": true,
+    "manifest_kinds": ["operator_asserted_official_download"],
+    "source_urls": ["https://documentst.ecosphere.fws.gov/wetlands/data/State-Downloads/TX_geopackage_wetlands.zip"],
+    "required_fields": ["NWI_ID", "ATTRIBUTE", "WETLAND_TYPE"],
+    "record_equalities": {},
+    "expected_geometry_types": ["polygon"],
+    "geography": {
+      "country": "US", "state_code": "TX", "county_fips": "48157",
+      "wgs84_bounds": [-96.10, 29.25, -95.41, 29.80], "tolerance_degrees": 0.02
+    }
+  },
+  "source_crs_fallback": null,
+  "output_crs": "EPSG:4326",
+  "allowed_geometry_types": ["Polygon", "MultiPolygon"]
+}

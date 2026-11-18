@@ -78,6 +78,85 @@ describe('site exports', () => {
     expect(props?.priceAcreBasis).toBe('net')
   })
 
+  it('exports ordered multi-parcel assembly metadata and boundaries', () => {
+    const assembled = site()
+    assembled.inputs.name = 'Assembly test'
+    assembled.parcels = [
+      { id: 'parcel-1', acres: 12.5, acreageKind: 'assessor', boundary },
+      { id: 'parcel-2', acres: 7, acreageKind: 'mapped', boundary },
+    ]
+    const csv = sitesToCsv([assembled])
+    const [headers, row] = csv.split('\n').map((line) => line.split(','))
+    expect(row[headers.indexOf('parcel_count')]).toBe('2')
+    expect(row[headers.indexOf('parcel_ids')]).toBe('parcel-1|parcel-2')
+    const geojson = sitesToGeoJson([assembled])
+    expect(geojson.features.filter((feature) => feature.properties?.featureType === 'parcel-boundary')).toHaveLength(2)
+    expect(geojson.features[0].properties?.parcelIds).toEqual(['parcel-1', 'parcel-2'])
+  })
+
+  it('exports bounded role-specific parcel provenance without unknown runtime fields', () => {
+    const saved = site()
+    const provenance = {
+      source: 'County certified parcels', sourceUrl: 'https://county.example.gov', vintage: '2025-01-01',
+      artifacts: [
+        { role: 'geometry' as const, sourceUrl: 'https://county.example.gov/geometry', effectiveDate: '2025-01-01', checksumSha256: 'a'.repeat(64), contributedFields: ['geometry', 'gis_acres'] },
+        { role: 'attributes' as const, sourceUrl: 'https://county.example.gov/attributes', effectiveDate: '2025-02-01', checksumSha256: 'b'.repeat(64), contributedFields: ['TotalValue'] },
+      ],
+    }
+    saved.parcel = { ...saved.parcel!, provenance }
+    saved.parcels = [{ ...saved.parcel, provenance: { ...provenance, storageUri: 's3://private-bucket/data' } as typeof provenance }]
+
+    const csv = sitesToCsv([saved])
+    expect(csv).toContain('parcel_provenance')
+    expect(csv).toContain('checksumSha256')
+    expect(csv).toContain('TotalValue')
+    expect(csv).not.toContain('storageUri')
+    expect(csv).not.toContain('private-bucket')
+    const geojson = sitesToGeoJson([saved])
+    const serialized = JSON.stringify(geojson)
+    expect(serialized).toContain('geometry')
+    expect(serialized).toContain('attributes')
+    expect(serialized).toContain('TotalValue')
+    expect(serialized).not.toContain('storageUri')
+    expect(serialized).not.toContain('private-bucket')
+    const backup = sitesToBackup([saved])
+    expect(backup).toContain('checksumSha256')
+    expect(backup).toContain('TotalValue')
+    expect(backup).not.toContain('storageUri')
+    expect(backup).not.toContain('private-bucket')
+    expect(parseSitesBackup(backup)[0].parcels?.[0].provenance?.artifacts).toHaveLength(2)
+  })
+
+  it('exports complete-site enrichment, components, flags, questions, and evidence', () => {
+    const enriched = site()
+    const parcelA = '33333333-3333-4333-8333-333333333333'
+    const parcelB = '44444444-4444-4444-8444-444444444444'
+    enriched.inputs.intendedUse = 'residential'
+    enriched.parcels = [{ id: parcelA }, { id: parcelB }]
+    enriched.v2Binding = { workspaceId: '11111111-1111-4111-8111-111111111111', siteId: '22222222-2222-4222-8222-222222222222', siteVersion: 3, connectedParcelIds: [parcelA, parcelB] }
+    enriched.assemblyEnrichment = {
+      jobId: '66666666-6666-4666-8666-666666666666', status: 'succeeded', siteSnapshotId: '55555555-5555-4555-8555-555555555555', siteVersion: 3, isCurrentSiteVersion: true, isCurrentInputs: true, intendedUse: 'residential', analyzedParcelIds: [parcelA, parcelB], receivedAt: '2026-08-12T00:00:00Z',
+      summary: { parcelCount: 2, grossGisAcres: 100, appraisalAcres: 99, ownershipCount: null, isContiguous: true, uniqueConstraintAcres: 12, mappedUnconstrainedAcres: 88, dataCompleteness: 80, isFullSiteAnalysis: true },
+      metrics: [{ key: 'floodway_pct', value: 1 }], evidence: [{ key: 'fema', source: 'FEMA' }],
+      score: { profileKey: 'residential-greenfield', profileVersion: 1, overallScore: 75, confidence: 80, recommendation: 'advance', components: [{ category: 'physical_constraints', score: 70 }], redFlags: ['Floodway'], openQuestions: ['Access rights'] },
+    }
+    const csv = sitesToCsv([enriched])
+    expect(csv).toContain('assembly_components')
+    expect(csv).toContain('assembly_site_version')
+    expect(csv).toContain('55555555-5555-4555-8555-555555555555')
+    expect(csv).toContain('Floodway')
+    expect(csv).toContain('Access rights')
+    const geo = sitesToGeoJson([enriched])
+    expect(geo.features[0].properties?.assemblyEnrichment.score.components).toHaveLength(1)
+    expect(geo.features[0].properties?.assemblyEnrichment.siteVersion).toBe(3)
+    expect(geo.features[0].properties?.assemblyEnrichment.evidence[0].source).toBe('FEMA')
+
+    const stale = { ...enriched, parcels: [{ id: parcelA }, { id: '77777777-7777-4777-8777-777777777777' }] }
+    const staleCsv = sitesToCsv([stale])
+    expect(staleCsv).not.toContain('55555555-5555-4555-8555-555555555555')
+    expect(sitesToGeoJson([stale]).features[0].properties?.assemblyEnrichment).toBeNull()
+  })
+
   it('round-trips a complete versioned portfolio backup', () => {
     const saved = site()
     saved.stage = 'diligence'

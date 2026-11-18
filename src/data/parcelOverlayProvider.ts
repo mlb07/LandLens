@@ -1,4 +1,4 @@
-import type { DataProvenance, IntendedUse, ScreeningArea } from '../types/site'
+import type { Coordinates, DataProvenance, IntendedUse, ScreeningArea } from '../types/site'
 import { boundaryAreaSquareMeters, boundaryBBox, boundaryToArcGISPolygon, boundaryToNearestRoadMeters, gridSampleBoundary, pointInBoundary, pointToBoundaryDistanceMeters, pointToSegmentMeters, squareMetersToAcres, type GeoBoundary } from '../lib/geometry'
 import { fetchEasementsOverlayForParcel } from './localAdapters'
 import { externalRequest } from './externalRequest'
@@ -212,7 +212,7 @@ export interface ParcelOverlayData {
   fetchedAt: string
 }
 
-export type ParcelOverlayCategory = 'floodplain' | 'wetlands' | 'slope' | 'soils' | 'stormwater' | 'easements' | 'contamination' | 'species' | 'setback' | 'netDevelopable'
+type ParcelOverlayCategory = 'floodplain' | 'wetlands' | 'slope' | 'soils' | 'stormwater' | 'easements' | 'contamination' | 'species' | 'access'
 
 export interface ParcelOverlayProgress {
   data: ParcelOverlayData
@@ -1448,11 +1448,13 @@ export function recomputeSetbackAndNetDevelopable(
   pin?: { lng: number; lat: number },
   standards?: SetbackStandardsInput,
 ): ParcelOverlayData {
-  const boundary = narrowBoundary(boundaryInput)
   const setback = computeSetbackOverlay(boundaryInput, intendedUse, pin, standards)
-  const updated = { ...data, setback, fetchedAt: new Date().toISOString() }
-  const buildableEnvelope = computeBuildableEnvelope(boundary, updated)
-  const withEnvelope = { ...updated, buildableEnvelope }
+  return withBuildableEnvelope(narrowBoundary(boundaryInput), { ...data, setback })
+}
+
+function withBuildableEnvelope(boundary: GeoBoundary, data: ParcelOverlayData): ParcelOverlayData {
+  const buildableEnvelope = computeBuildableEnvelope(boundary, data)
+  const withEnvelope = { ...data, buildableEnvelope }
   return { ...withEnvelope, netDevelopable: computeNetDevelopable(boundary, withEnvelope) }
 }
 
@@ -1630,10 +1632,13 @@ export function computeNetDevelopable(
 
 export async function fetchParcelOverlays(
   boundaryInput: NonNullable<ScreeningArea['boundary']>,
-  signal?: AbortSignal,
-  onProgress?: (progress: ParcelOverlayProgress) => void,
-  stateCode?: string,
-  coordinates?: { lng: number; lat: number },
+  { signal, onProgress, stateCode, coordinates, getSetbackInputs }: {
+    signal?: AbortSignal
+    onProgress?: (progress: ParcelOverlayProgress) => void
+    stateCode: string
+    coordinates: Coordinates
+    getSetbackInputs: () => { intendedUse: IntendedUse; standards?: SetbackStandardsInput }
+  },
 ): Promise<ParcelOverlayData> {
   const boundary = narrowBoundary(boundaryInput)
   // Generate the shared grid for flood/wetland/soils/easements/species point-in-polygon testing.
@@ -1654,23 +1659,29 @@ export async function fetchParcelOverlays(
     access: { available: false, provenance: ROAD_OVERLAY_PROVENANCE, error: 'Pending' },
     fetchedAt: new Date().toISOString(),
   }
-  const remaining = new Set<ParcelOverlayCategory>(['floodplain', 'wetlands', 'slope', 'soils', 'stormwater', 'easements', 'contamination', 'species', 'setback'])
+  const remaining = new Set<ParcelOverlayCategory>(['floodplain', 'wetlands', 'slope', 'soils', 'stormwater', 'easements', 'contamination', 'species', 'access'])
 
-  function publish(category: ParcelOverlayCategory, observation: ParcelOverlayData[ParcelOverlayCategory]) {
+  function publish<Category extends ParcelOverlayCategory>(category: Category, observation: ParcelOverlayData[Category]) {
     data = { ...data, [category]: observation, fetchedAt: new Date().toISOString() }
     remaining.delete(category)
-    // Rebuild the shared-grid envelope and acreage as each source lands so the
-    // UI never shows a stale independence estimate during progressive loading.
-    const anyAvailable =
-      data.floodplain.available || data.wetlands.available || data.slope.available
-      || data.soils.available || data.easements.available
-    if (anyAvailable) {
-      const buildableEnvelope = computeBuildableEnvelope(boundary, data)
-      const withEnvelope = { ...data, buildableEnvelope }
-      data = { ...withEnvelope, netDevelopable: computeNetDevelopable(boundary, withEnvelope) }
-    }
-    onProgress?.({ data, pending: [...remaining] })
+    if (onProgress && remaining.size > 0) reportProgress()
   }
+
+  function withCurrentSetback() {
+    const { intendedUse, standards } = getSetbackInputs()
+    const hasConstraintEvidence = data.floodplain.available || data.wetlands.available
+      || data.slope.available || data.soils.available || data.easements.available
+    if (hasConstraintEvidence || remaining.size === 0) {
+      return recomputeSetbackAndNetDevelopable(data, boundaryInput, intendedUse, coordinates, standards)
+    }
+    return { ...data, setback: computeSetbackOverlay(boundaryInput, intendedUse, coordinates, standards) }
+  }
+
+  function reportProgress() {
+    onProgress?.({ data: withCurrentSetback(), pending: [...remaining] })
+  }
+
+  reportProgress()
 
   // Easements overlay: only when a local adapter is registered for the state.
   // This is checked here so the overlay pipeline stays self-contained and the
@@ -1696,23 +1707,12 @@ export async function fetchParcelOverlays(
     })(),
     fetchContaminationOverlay(boundary, gridPoints, signal).then((v) => publish('contamination', v)),
     fetchSpeciesOverlay(boundary, gridPoints, signal).then((v) => publish('species', v)),
-    // Access is a road-proximity overlay, not a land-use takeout, so it does
-    // not flow through publish()/the buildable-envelope recompute — it merges
-    // straight onto the accumulating result and reports progress.
-    fetchAccessOverlay(boundary, signal).then((v) => {
-      data = { ...data, access: v, fetchedAt: new Date().toISOString() }
-      onProgress?.({ data, pending: [...remaining] })
-    }),
-    // Setback is pure geometry (no network) — resolves instantly.
-    Promise.resolve(publish('setback', computeSetbackOverlay(boundaryInput, 'residential', coordinates))),
+    fetchAccessOverlay(boundary, signal).then((v) => publish('access', v)),
   ])
 
-  // Final envelope + net developable computation.
-  const buildableEnvelope = computeBuildableEnvelope(boundary, data)
-  const withEnvelope = { ...data, buildableEnvelope }
-  data = { ...withEnvelope, netDevelopable: computeNetDevelopable(boundary, withEnvelope), fetchedAt: new Date().toISOString() }
-  onProgress?.({ data, pending: [] })
-  return data
+  const result = withCurrentSetback()
+  onProgress?.({ data: result, pending: [] })
+  return result
 }
 
 // Resolve the easements overlay by delegating point lookup + polygon fetch

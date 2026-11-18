@@ -34,6 +34,7 @@ export const stateDefinitions = [
   { code: 'CO', fips: '08', name: 'Colorado', center: { lat: 39.7392, lng: -104.9903 } },
   { code: 'CT', fips: '09', name: 'Connecticut', center: { lat: 41.7658, lng: -72.6734 }, maxFitZoom: 8 },
   { code: 'DE', fips: '10', name: 'Delaware', center: { lat: 39.1582, lng: -75.5244 }, maxFitZoom: 8 },
+  { code: 'DC', fips: '11', name: 'District of Columbia', center: { lat: 38.9072, lng: -77.0369 }, maxFitZoom: 11 },
   { code: 'FL', fips: '12', name: 'Florida', center: { lat: 30.4383, lng: -84.2807 } },
   { code: 'GA', fips: '13', name: 'Georgia', center: { lat: 33.749, lng: -84.388 } },
   { code: 'HI', fips: '15', name: 'Hawaii', center: { lat: 21.3099, lng: -157.8581 }, maxFitZoom: 7 },
@@ -76,6 +77,11 @@ export const stateDefinitions = [
   { code: 'WV', fips: '54', name: 'West Virginia', center: { lat: 38.3498, lng: -81.6326 } },
   { code: 'WI', fips: '55', name: 'Wisconsin', center: { lat: 43.0731, lng: -89.4012 } },
   { code: 'WY', fips: '56', name: 'Wyoming', center: { lat: 41.14, lng: -104.8202 } },
+  { code: 'AS', fips: '60', name: 'American Samoa', center: { lat: -14.2756, lng: -170.702 }, maxFitZoom: 8 },
+  { code: 'GU', fips: '66', name: 'Guam', center: { lat: 13.4757, lng: 144.7489 }, maxFitZoom: 9 },
+  { code: 'MP', fips: '69', name: 'Northern Mariana Islands', center: { lat: 15.1778, lng: 145.7509 }, maxFitZoom: 8 },
+  { code: 'PR', fips: '72', name: 'Puerto Rico', center: { lat: 18.4655, lng: -66.1057 }, maxFitZoom: 7 },
+  { code: 'VI', fips: '78', name: 'U.S. Virgin Islands', center: { lat: 18.3419, lng: -64.9307 }, maxFitZoom: 9 },
 ] as const satisfies readonly StateDefinition[]
 
 const topology = stateTopology as unknown as StateTopology

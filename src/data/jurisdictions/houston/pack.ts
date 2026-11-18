@@ -1,9 +1,9 @@
+import { HOUSTON_CITY_LIMIT_FIELDS, HOUSTON_CITY_LIMIT_URL, HOUSTON_ETJ_FIELDS, HOUSTON_ETJ_URL } from '../../../../shared/provider-endpoints.ts'
 import type { Coordinates, DataProvenance, IntendedUse, JurisdictionOverlay, JurisdictionProfile, ProposedUseAssessment, ProposedUseDefinition } from '../../../types/site'
 import { externalRequest } from '../../externalRequest'
 import type { JurisdictionPack } from '../types'
 
 export const HOUSTON_BOUNDS = { south: 29.45, west: -95.95, north: 30.18, east: -94.85 }
-export const HOUSTON_BOUNDARY_URL = 'https://mycity2.houstontx.gov/pubgis02/rest/services/HoustonMap/Administrative_Boundary/MapServer'
 export const HOUSTON_REGULATORY_LAYER_URL = 'https://geogimstest.houstontx.gov/arcgis/rest/services/DIR/ReferenceAndBoundaries_gx/MapServer'
 export const HOUSTON_DEVELOPMENT_REGULATIONS_URL = 'https://www.houstontx.gov/planning/DevelopRegs/'
 export const HOUSTON_CHAPTER_42_URL = 'https://library.municode.com/tx/houston/codes/code_of_ordinances?nodeId=COOR_CH42SUDEPL'
@@ -11,7 +11,7 @@ export const HOUSTON_CHAPTER_42_URL = 'https://library.municode.com/tx/houston/c
 const HOUSTON_PROVENANCE: DataProvenance = {
   source: 'City of Houston development-regulation and jurisdiction profile',
   sourceUrl: HOUSTON_DEVELOPMENT_REGULATIONS_URL,
-  vintage: 'Live City GIS; 2026 no-zoning statement',
+  vintage: 'Live Houston boundary layers hosted by Harris County; 2026 City no-zoning statement',
   coverageNote: 'Houston has no citywide comprehensive zoning ordinance and Chapter 42 does not regulate land use. This pack resolves city/ETJ status and selected mapped development controls; deed restrictions, special districts, airport/height controls, building lines, platting, parking, trees, access, utilities, and other codes still require site-specific review.',
 }
 
@@ -45,7 +45,7 @@ export function assessHoustonProposedUse(profile: JurisdictionProfile, proposedU
   }
 }
 
-async function queryLayer(layer: number, outFields: string, coordinates: Coordinates, signal?: AbortSignal, baseUrl = HOUSTON_REGULATORY_LAYER_URL) {
+async function queryLayer(layerUrl: string, outFields: string, coordinates: Coordinates, signal?: AbortSignal) {
   const controller = new AbortController()
   const timeout = window.setTimeout(() => controller.abort(), 12_000)
   const abort = () => controller.abort()
@@ -55,11 +55,12 @@ async function queryLayer(layer: number, outFields: string, coordinates: Coordin
       f: 'json', geometry: `${coordinates.lng},${coordinates.lat}`, geometryType: 'esriGeometryPoint', inSR: '4326',
       spatialRel: 'esriSpatialRelIntersects', outFields, returnGeometry: 'false', returnDomainNames: 'true', resultRecordCount: '10',
     })
-    const response = await externalRequest(`${baseUrl}/${layer}/query?${params}`, { signal: controller.signal })
+    const response = await externalRequest(`${layerUrl}/query?${params}`, { signal: controller.signal })
     if (!response.ok) throw new Error(`Houston GIS service returned ${response.status}`)
     const data = await response.json() as { features?: Array<{ attributes?: Record<string, string | number | null> }>; error?: { message?: string } }
     if (data.error) throw new Error(data.error.message || 'Houston GIS query failed')
-    return data.features?.flatMap((feature) => feature.attributes ? [feature.attributes] : []) ?? []
+    if (!Array.isArray(data.features)) throw new Error('Houston GIS did not return a feature list')
+    return data.features.flatMap((feature) => feature.attributes ? [feature.attributes] : [])
   } finally {
     window.clearTimeout(timeout)
     signal?.removeEventListener('abort', abort)
@@ -110,7 +111,8 @@ export const houstonJurisdictionPack: JurisdictionPack = {
   proposedUseHelpText: 'Houston has no base zoning use table. The selection produces a site-controls and use-specific permitting checklist, not a by-right use conclusion.',
   proposedUses: HOUSTON_PROPOSED_USES,
   sources: [
-    { id: 'authority', label: 'City limits and ETJ', url: HOUSTON_BOUNDARY_URL, role: 'authority' },
+    { id: 'authority', label: 'Houston city limits', url: HOUSTON_CITY_LIMIT_URL, role: 'authority' },
+    { id: 'etj', label: 'Houston extraterritorial jurisdiction', url: HOUSTON_ETJ_URL, role: 'authority' },
     { id: 'development-regulations', label: 'Development regulations / no-zoning statement', url: HOUSTON_DEVELOPMENT_REGULATIONS_URL, role: 'zoning' },
     { id: 'chapter-42', label: 'Chapter 42 subdivision and development', url: HOUSTON_CHAPTER_42_URL, role: 'standards' },
     { id: 'mapped-controls', label: 'Minimum lot, building line, and historic overlays', url: HOUSTON_REGULATORY_LAYER_URL, role: 'overlays' },
@@ -120,11 +122,11 @@ export const houstonJurisdictionPack: JurisdictionPack = {
   async query(coordinates, signal) {
     try {
       const [city, etj, minimumLot, buildingLine, historic] = await Promise.all([
-        queryLayer(0, 'SERVICE_TY,COMMENTS,ANNEXATION', coordinates, signal, HOUSTON_BOUNDARY_URL),
-        queryLayer(1, 'Class', coordinates, signal, HOUSTON_BOUNDARY_URL),
-        queryLayer(16, 'APP_NO_,ORDINANCE,LOTSIZE,STARTDATE', coordinates, signal),
-        queryLayer(17, 'APPLICATIO,BLD__LINE,ORDINANCE_,START_DATE', coordinates, signal),
-        queryLayer(18, 'NAME,HISTORIC,DATE_EST', coordinates, signal),
+        queryLayer(HOUSTON_CITY_LIMIT_URL, HOUSTON_CITY_LIMIT_FIELDS, coordinates, signal),
+        queryLayer(HOUSTON_ETJ_URL, HOUSTON_ETJ_FIELDS, coordinates, signal),
+        queryLayer(`${HOUSTON_REGULATORY_LAYER_URL}/16`, 'APP_NO_,ORDINANCE,LOTSIZE,STARTDATE', coordinates, signal),
+        queryLayer(`${HOUSTON_REGULATORY_LAYER_URL}/17`, 'APPLICATIO,BLD__LINE,ORDINANCE_,START_DATE', coordinates, signal),
+        queryLayer(`${HOUSTON_REGULATORY_LAYER_URL}/18`, 'NAME,HISTORIC,DATE_EST', coordinates, signal),
       ])
       if (!city[0] && !etj[0]) return { available: false, provenance: HOUSTON_PROVENANCE, error: 'The point is outside the mapped City of Houston and Houston ETJ boundaries.' }
       const profile = buildHoustonProfile({ serviceType: city[0]?.SERVICE_TY ? String(city[0].SERVICE_TY) : undefined, inEtj: Boolean(etj[0]), minimumLot: minimumLot[0], buildingLine: buildingLine[0], historicDistrict: historic[0] })

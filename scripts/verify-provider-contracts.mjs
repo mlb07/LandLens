@@ -1,4 +1,17 @@
 import { readFileSync } from 'node:fs'
+import {
+  DALLAS_BASE_ZONING_LAYER, DALLAS_OVERLAY_LAYER_IDS, DALLAS_ZONING_URL,
+  EPA_SEWERSHED_FIELDS, EPA_SEWERSHED_URL, HOUSTON_CITY_LIMIT_FIELDS,
+  HOUSTON_CITY_LIMIT_URL, HOUSTON_ETJ_FIELDS, HOUSTON_ETJ_URL,
+} from '../shared/provider-endpoints.ts'
+import { approvedProviderTarget } from '../shared/provider-policy.mjs'
+import { PARCEL_QUERY_FIELDS } from '../shared/parcel-provider-fields.mjs'
+
+const parcelProviderSource = readFileSync(new URL('../src/data/parcelProvider.ts', import.meta.url), 'utf8')
+const auditedFactMappings = JSON.parse(readFileSync(new URL('../src/data/parcelFactMappings.json', import.meta.url), 'utf8'))
+const adapterUrls = new Map([...parcelProviderSource.matchAll(/adapter\(\s*['"]([^'"]+)['"]\s*,\s*['"][A-Z]{2}['"]\s*,\s*['"]([^'"]+)['"]/g)].map((match) => [match[1], match[2]]))
+if (adapterUrls.size !== 59) throw new Error(`Expected 59 registered parcel adapters, found ${adapterUrls.size}.`)
+if (Object.keys(auditedFactMappings).length !== 46) throw new Error(`Expected 46 audited fact mappings, found ${Object.keys(auditedFactMappings).length}.`)
 
 const point = '-97.7431,30.2672'
 const checks = [
@@ -11,15 +24,16 @@ const checks = [
   ['Austin zoning overlays', `https://maps.austintexas.gov/arcgis/rest/services/Shared/Zoning_2/MapServer/identify?f=json&geometry=${point}&geometryType=esriGeometryPoint&sr=4326&tolerance=1&mapExtent=-97.7451,30.2652,-97.7411,30.2692&imageDisplay=800,600,96&returnGeometry=false&layers=all:0,2,3,4,11,14,16,17,18,19,21,22,26,28,29,31,33`, (data) => Array.isArray(data.results)],
   ['Austin Energy service area', `https://maps.austintexas.gov/arcgis/rest/services/Shared/BoundariesGrids_2/MapServer/1/query?f=json&geometry=${point}&geometryType=esriGeometryPoint&inSR=4326&spatialRel=esriSpatialRelIntersects&outFields=SERVICE_AREA&returnGeometry=false`, (data) => Array.isArray(data.features)],
   ['EPA water service areas v3', `https://services.arcgis.com/cJ9YHowT8TU7DUyn/arcgis/rest/services/Water_System_Boundaries/FeatureServer/0/query?f=json&geometry=${point}&geometryType=esriGeometryPoint&inSR=4326&spatialRel=esriSpatialRelIntersects&outFields=PWSID,PWS_Name,Data_Provider_Type,Model_Method&returnGeometry=false`, (data) => Array.isArray(data.features) && data.features.length > 0 && ['PWSID', 'PWS_Name'].every((field) => field in data.features[0].attributes)],
-  ['EPA national sewersheds', `https://services.arcgis.com/cJ9YHowT8TU7DUyn/arcgis/rest/services/National_Sewershed_Web_Map_Internal_WFL1/FeatureServer/8/query?f=json&geometry=${point}&geometryType=esriGeometryPoint&inSR=4326&spatialRel=esriSpatialRelIntersects&outFields=CWNS_ID,FACILITY_NAME,Method,NPDES_ID&returnGeometry=false`, (data) => Array.isArray(data.features) && data.features.length > 0 && ['CWNS_ID', 'Method'].every((field) => field in data.features[0].attributes)],
+  ['EPA national sewersheds', `${EPA_SEWERSHED_URL}/query?f=json&geometry=${point}&geometryType=esriGeometryPoint&inSR=4326&spatialRel=esriSpatialRelIntersects&outFields=${EPA_SEWERSHED_FIELDS}&returnGeometry=false`, (data) => Array.isArray(data.features) && data.features.length > 0 && ['CWNS_ID', 'Method'].every((field) => field in data.features[0].attributes)],
   ['USGS PAD-US protection status', `https://services.arcgis.com/v01gqwM5QqNysAAi/arcgis/rest/services/PADUS_Protection_Status_by_GAP_Status_Code/FeatureServer/0/query?f=json&geometry=${point}&geometryType=esriGeometryPoint&inSR=4326&spatialRel=esriSpatialRelIntersects&outFields=Category,FeatClass,Unit_Nm,GAP_Sts&returnGeometry=false`, (data) => Array.isArray(data.features)],
   ['BTS national rail network', `https://services.arcgis.com/xOi1kZaI0eWDREZv/arcgis/rest/services/NTAD_North_American_Rail_Network_Lines/FeatureServer/0/query?f=json&geometry=${point}&geometryType=esriGeometryPoint&inSR=4326&spatialRel=esriSpatialRelIntersects&distance=5000&units=esriSRUnit_Meter&outFields=RROWNER1,TRACKS,PASSNGR,STRACNET&returnGeometry=false&resultRecordCount=5`, (data) => Array.isArray(data.features) && data.features.length > 0 && 'RROWNER1' in data.features[0].attributes],
-  ['Houston jurisdiction', 'https://mycity2.houstontx.gov/pubgis02/rest/services/HoustonMap/Administrative_Boundary/MapServer/0/query?f=json&geometry=-95.3698,29.7604&geometryType=esriGeometryPoint&inSR=4326&spatialRel=esriSpatialRelIntersects&outFields=SERVICE_TY,COMMENTS,ANNEXATION&returnGeometry=false', (data) => Array.isArray(data.features) && data.features.length > 0 && data.features[0].attributes.SERVICE_TY === 'FULL'],
+  ['Houston jurisdiction', `${HOUSTON_CITY_LIMIT_URL}/query?f=json&geometry=-95.3698,29.7604&geometryType=esriGeometryPoint&inSR=4326&spatialRel=esriSpatialRelIntersects&outFields=${HOUSTON_CITY_LIMIT_FIELDS}&returnGeometry=false`, (data) => Array.isArray(data.features) && data.features.length > 0 && data.features[0].attributes.SERVICE_TY === 'FULL'],
+  ['Houston ETJ', `${HOUSTON_ETJ_URL}/query?f=json&geometry=-95.7411,29.9525&geometryType=esriGeometryPoint&inSR=4326&spatialRel=esriSpatialRelIntersects&outFields=${HOUSTON_ETJ_FIELDS}&returnGeometry=false`, (data) => Number.isInteger(data.features?.[0]?.attributes?.OBJECTID)],
   ['Houston minimum-lot controls', 'https://geogimstest.houstontx.gov/arcgis/rest/services/DIR/ReferenceAndBoundaries_gx/MapServer/16?f=json', (data) => ['APP_NO_', 'ORDINANCE', 'LOTSIZE'].every((field) => (data.fields || []).some((item) => item.name === field))],
   ['Houston building-line controls', 'https://geogimstest.houstontx.gov/arcgis/rest/services/DIR/ReferenceAndBoundaries_gx/MapServer/17?f=json', (data) => ['APPLICATIO', 'BLD__LINE', 'ORDINANCE_'].every((field) => (data.fields || []).some((item) => item.name === field))],
   ['Houston historic controls', 'https://geogimstest.houstontx.gov/arcgis/rest/services/DIR/ReferenceAndBoundaries_gx/MapServer/18?f=json', (data) => ['NAME', 'HISTORIC', 'DATE_EST'].every((field) => (data.fields || []).some((item) => item.name === field))],
   ['Charlotte zoning', 'https://gis.charlottenc.gov/arcgis/rest/services/PLN/Zoning/MapServer/0/query?f=json&geometry=-80.8431,35.2271&geometryType=esriGeometryPoint&inSR=4326&spatialRel=esriSpatialRelIntersects&outFields=ZoneDes,ZoneClass,Overlay,ZonePetition,SPA,Hyperlink&returnGeometry=false&returnDomainNames=true', (data) => Array.isArray(data.features) && data.features.length > 0 && ['ZoneDes', 'ZoneClass', 'Overlay'].every((field) => field in data.features[0].attributes)],
-  ['Dallas zoning and overlays', 'https://egis.dallascityhall.com/arcgis/rest/services/Sdc_public/Zoning/MapServer/identify?f=json&geometry=-96.7970,32.7767&geometryType=esriGeometryPoint&sr=4326&tolerance=1&mapExtent=-96.7990,32.7747,-96.7950,32.7787&imageDisplay=800,600,96&returnGeometry=false&returnFieldName=true&layers=all:15,0,2,4,5,7,8,9,12,14,16,17,18,19', (data) => Array.isArray(data.results) && data.results.some((result) => result.layerId === 15 && ('ZONE_DIST' in result.attributes || 'LONG_ZONE_DIST' in result.attributes))],
+  ['Dallas zoning and overlays', `${DALLAS_ZONING_URL}/identify?f=json&geometry=-96.7970,32.7767&geometryType=esriGeometryPoint&sr=4326&tolerance=1&mapExtent=-96.7990,32.7747,-96.7950,32.7787&imageDisplay=800,600,96&returnGeometry=false&returnFieldName=true&layers=all:${[DALLAS_BASE_ZONING_LAYER, ...DALLAS_OVERLAY_LAYER_IDS].join(',')}`, (data) => Array.isArray(data.results) && data.results.some((result) => result.layerId === DALLAS_BASE_ZONING_LAYER && ('ZONE_DIST' in result.attributes || 'LONG_ZONE_DIST' in result.attributes))],
 ]
 
 const newStateParcelPoints = [
@@ -41,10 +55,13 @@ const parcelSchemas = [
   ['Williamson County parcel facts', 'https://services1.arcgis.com/Xff0bbfp6vwIWmlU/arcgis/rest/services/WCAD_Tax_Parcels/FeatureServer/0', ['PARCELID', 'SITEADDRESS', 'USEDSCRP', 'CLASSDSCRP', 'LNDVALUE', 'CNTASSDVAL', 'WATERSERV', 'SEWERSERV']],
   ['Montgomery County parcel facts', 'https://services1.arcgis.com/PRoAPGnMSUqvTrzq/arcgis/rest/services/Tax_Parcel_view/FeatureServer/0', ['PIN', 'situs', 'stateCd', 'legalDescription', 'imprvActualYearBuilt', 'imprvMainArea', 'pYear']],
   ['Tarrant County parcel facts', 'https://services3.arcgis.com/9GbPfrQRyZbRsXU4/arcgis/rest/services/Basemap_Layer/FeatureServer/113', ['TAXPIN', 'Situs_Addr', 'Property_C', 'State_Use_', 'LegalDescr', 'Land_Value', 'Total_Valu', 'Year_Built', 'Living_Are']],
+  ['Fort Bend County parcel facts', adapterUrls.get('fort-bend-county-parcels'), ['propnumber', 'uid', 'quickrefid', 'situs', 'legal', 'landsizeac', 'landsizeft', 'land_state_code', 'totalvalue', 'landvalue', 'impvalue', 'yearbuilt', 'totsqftlvg']],
   ['Florida statewide parcel facts', 'https://services9.arcgis.com/Gh9awoU677aKree0/arcgis/rest/services/Florida_Statewide_Cadastral/FeatureServer/0', ['PARCEL_ID', 'DOR_UC', 'JV', 'LND_VAL', 'SALE_PRC1', 'SALE_YR1', 'ACT_YR_BLT', 'TOT_LVG_AR']],
   ['Connecticut statewide parcel facts', 'https://services3.arcgis.com/3FL1kr7L4LvwA2Kb/arcgis/rest/services/Connecticut_CAMA_and_Parcel_Layer/FeatureServer/0', ['Parcel_ID', 'Zone', 'State_Use_Description', 'Assessed_Total', 'Appraised_Land', 'Sale_Price', 'Sale_Date', 'Living_Area']],
   ['Montana statewide parcel facts', 'https://services.arcgis.com/qnjIrwR8z5Izc0ij/arcgis/rest/services/Montana_Cadastral_Framework/FeatureServer/1', ['PARCELID', 'PropType', 'LegalDescriptionShort', 'TotalValue', 'TotalLandValue', 'TotalBuildingValue', 'ForestAcres', 'GrazingAcres']],
   ['New York statewide parcel facts', 'https://services6.arcgis.com/EbVsqZ18sv1kVJ3k/arcgis/rest/services/NYS_Tax_Parcels_Public/FeatureServer/1', ['SWIS_PRINT_KEY_ID', 'PROP_CLASS', 'FULL_MARKET_VAL', 'TOTAL_AV', 'LAND_AV', 'FRONT', 'DEPTH', 'WATER_DESC', 'SEWER_DESC', 'SQFT_LIVING']],
+  ['West Virginia parcel acreage', 'https://services.wvgis.wvu.edu/arcgis/rest/services/Planning_Cadastre/WV_Parcels/MapServer/0', ['CleanParcelID', 'GISPID', 'ROOTID', 'FullPhysicalAddress', 'CALC_ACRE']],
+  ['Ottawa County Michigan parcel address', 'https://gis.miottawa.org/arcgis/rest/services/HostedServices/ParcelsPublic/MapServer/0', ['FinalPIN', 'ParentPIN', 'CondoPIN', 'PropertyAddress', 'AddressNumber', 'StreetName', 'Acreage']],
 ]
 
 for (const [name, url, requiredFields] of parcelSchemas) {
@@ -53,12 +70,6 @@ for (const [name, url, requiredFields] of parcelSchemas) {
     return requiredFields.every((field) => fields.has(field))
   }])
 }
-
-const parcelProviderSource = readFileSync(new URL('../src/data/parcelProvider.ts', import.meta.url), 'utf8')
-const auditedFactMappings = JSON.parse(readFileSync(new URL('../src/data/parcelFactMappings.json', import.meta.url), 'utf8'))
-const adapterUrls = new Map([...parcelProviderSource.matchAll(/adapter\(\s*['"]([^'"]+)['"]\s*,\s*['"][A-Z]{2}['"]\s*,\s*['"]([^'"]+)['"]/g)].map((match) => [match[1], match[2]]))
-if (adapterUrls.size !== 58) throw new Error(`Expected 58 registered parcel adapters, found ${adapterUrls.size}.`)
-if (Object.keys(auditedFactMappings).length !== 46) throw new Error(`Expected 46 audited fact mappings, found ${Object.keys(auditedFactMappings).length}.`)
 
 function mappingFields(mapping) {
   const fields = new Set()
@@ -76,6 +87,36 @@ for (const [id, mapping] of Object.entries(auditedFactMappings)) {
   checks.push([`${id} audited schema`, `${url}?f=json`, (data) => {
     const fields = new Set((data.fields || []).map((field) => field.name))
     return Array.isArray(data.fields) && requiredFields.every((field) => fields.has(field))
+  }])
+}
+
+const repairedParcelPoints = [
+  ['fort-bend-county-parcels', '-95.81,29.69', 'propnumber'],
+  ['alabama-mobile-county-parcels', '-88.0465,30.6916', 'Parcel_Number'],
+  ['new-mexico-dona-ana-county-parcels', '-106.77955,32.31476', 'ACCOUNTNUMBER'],
+  ['south-dakota-minnehaha-county-parcels', '-96.93565,43.62549', 'TAG'],
+]
+
+for (const [id, geometry, idField] of repairedParcelPoints) {
+  const service = new URL(adapterUrls.get(id))
+  const fields = PARCEL_QUERY_FIELDS[`${service.hostname}${service.pathname.toLowerCase()}`]
+  const queryUrl = `${service.href}/query`
+  const pointParams = new URLSearchParams({
+    f: 'json', where: '1=1', geometry, geometryType: 'esriGeometryPoint', inSR: '4326',
+    spatialRel: 'esriSpatialRelIntersects', returnIdsOnly: 'true', returnGeometry: 'false',
+  })
+  const pointUrl = approvedProviderTarget(`${queryUrl}?${pointParams}`).href
+  checks.push([`${id} point and polygon`, pointUrl, async ({ objectIds }) => {
+    if (!Array.isArray(objectIds) || objectIds.length !== 1) throw new Error('Expected one parcel at the test point')
+    const polygonParams = new URLSearchParams({
+      f: 'geojson', objectIds: String(objectIds[0]), outFields: fields.join(','),
+      returnGeometry: 'true', outSR: '4326', geometryPrecision: '6', returnZ: 'false', returnM: 'false',
+    })
+    const polygonUrl = approvedProviderTarget(`${queryUrl}?${polygonParams}`).href
+    const { data } = await fetchJsonWithRetry(polygonUrl)
+    if (data.error) throw new Error(data.error.message || 'Parcel polygon query failed')
+    const feature = data.features?.[0]
+    return Boolean(feature?.properties?.[idField]) && ['Polygon', 'MultiPolygon'].includes(feature?.geometry?.type)
   }])
 }
 
@@ -105,7 +146,7 @@ async function worker() {
     cursor += 1
     try {
       const { response, data } = await fetchJsonWithRetry(url)
-      if (!response.ok || data.error || !validate(data)) throw new Error(data.error?.message || `Unexpected ${response.status} response shape`)
+      if (!response.ok || data.error || !(await validate(data))) throw new Error(data.error?.message || `Unexpected ${response.status} response shape`)
       console.log(`PASS ${name}`)
     } catch (error) {
       failed += 1

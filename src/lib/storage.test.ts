@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { clearSavedSites, loadSites, saveSites, SOFT_SAVE_LIMIT_CHARS } from './storage'
-import type { SavedSite } from '../types/site'
+import { clearSavedSites, loadSites, ownerScopedStorageKey, saveSites, SOFT_SAVE_LIMIT_CHARS } from './storage'
+import { analyzeSite } from './scoring'
+import { EMPTY_SITE_INPUTS, type SavedSite } from '../types/site'
 
 const STORAGE_KEY_V2 = 'landlens.saved-sites.v2'
 const STORAGE_KEY_V1 = 'landlens.saved-sites.v1'
@@ -81,6 +82,8 @@ describe('storage', () => {
     expect(loaded).toHaveLength(1)
     expect(loaded[0].id).toBe('test-1')
     expect(loaded[0].parcel?.facts).toEqual({ marketValue: 500_000, zoning: 'C2', yearBuilt: 2001 })
+    expect(loaded[0].parcels).toHaveLength(1)
+    expect(loaded[0].parcels?.[0].id).toBe('P-100')
     expect(loaded[0].jurisdiction?.futureLandUse).toBe('Single Family')
     expect(loaded[0].authority?.countyName).toBe('Travis County')
     expect(loaded[0].inputs.proposedUse).toBe('single_family')
@@ -107,6 +110,106 @@ describe('storage', () => {
     expect(localStorage.getItem(STORAGE_KEY_V2)).not.toBeNull()
     // v1 key should be cleared
     expect(localStorage.getItem(STORAGE_KEY_V1)).toBeNull()
+  })
+
+  it('preserves an ordered multi-parcel assembly and compatibility parcel', () => {
+    const assembled = makeLegacySite()
+    assembled.analysis = analyzeSite(assembled.coordinates, { ...EMPTY_SITE_INPUTS, ...assembled.inputs })
+    assembled.parcels = [{ id: 'A', acres: 3 }, { id: 'B', acres: 7 }]
+    assembled.parcel = { id: 'stale-legacy' }
+    localStorage.setItem(STORAGE_KEY_V2, JSON.stringify([assembled]))
+    const [loaded] = loadSites()
+    expect(loaded.parcels?.map((parcel) => parcel.id)).toEqual(['A', 'B'])
+    expect(loaded.parcel?.id).toBe('A')
+    expect(loaded.analysis.finalScore).toBeNull()
+    expect(loaded.analysis.verdict).toBe('Assembly-wide enrichment required')
+  })
+
+  it('collapses a saved canonical UUID duplicated only by changed provenance', () => {
+    const assembled = makeLegacySite()
+    const canonicalId = '33333333-3333-4333-8333-333333333333'
+    assembled.analysis = analyzeSite(assembled.coordinates, { ...EMPTY_SITE_INPUTS, ...assembled.inputs })
+    assembled.parcels = [
+      { id: canonicalId, acres: 5, provenance: { source: 'Old canonical label', sourceUrl: 'https://example.test/old' } },
+      { id: canonicalId.toUpperCase(), acres: 5, provenance: { source: 'New canonical label', sourceUrl: 'https://example.test/new' } },
+    ]
+    localStorage.setItem(STORAGE_KEY_V2, JSON.stringify([assembled]))
+
+    const [loaded] = loadSites()
+
+    expect(loaded.parcels).toHaveLength(1)
+    expect(loaded.parcels?.[0].provenance?.source).toBe('Old canonical label')
+    expect(loaded.parcel?.id).toBe(canonicalId)
+    expect(loaded.analysis.verdict).not.toBe('Assembly-wide enrichment required')
+  })
+
+  it('preserves and reapplies a matching complete-site enrichment', () => {
+    const assembled = makeLegacySite()
+    const parcelA = '33333333-3333-4333-8333-333333333333'
+    const parcelB = '44444444-4444-4444-8444-444444444444'
+    assembled.analysis = analyzeSite(assembled.coordinates, { ...EMPTY_SITE_INPUTS, ...assembled.inputs })
+    assembled.parcels = [{ id: parcelA }, { id: parcelB }]
+    assembled.v2Binding = { workspaceId: '11111111-1111-4111-8111-111111111111', siteId: '22222222-2222-4222-8222-222222222222', siteVersion: 3, connectedParcelIds: [parcelA, parcelB] }
+    assembled.assemblyEnrichment = {
+      jobId: '66666666-6666-4666-8666-666666666666', status: 'succeeded', siteSnapshotId: '55555555-5555-4555-8555-555555555555', siteVersion: 3, isCurrentSiteVersion: true, isCurrentInputs: true, intendedUse: 'residential', analyzedParcelIds: [parcelA, parcelB], receivedAt: '2026-08-12T00:00:00Z',
+      summary: { parcelCount: 2, grossGisAcres: 10, appraisalAcres: null, ownershipCount: null, isContiguous: true, uniqueConstraintAcres: 2, mappedUnconstrainedAcres: 8, dataCompleteness: 80, isFullSiteAnalysis: true },
+      metrics: [], evidence: [], score: { profileKey: 'profile', profileVersion: 1, overallScore: 70, confidence: 75, recommendation: 'advance', components: [], redFlags: [], openQuestions: [] },
+    }
+    localStorage.setItem(STORAGE_KEY_V2, JSON.stringify([assembled]))
+    const [loaded] = loadSites()
+    expect(loaded.assemblyEnrichment?.siteSnapshotId).toBe('55555555-5555-4555-8555-555555555555')
+    expect(loaded.analysis.finalScore).toBe(70)
+    expect(loaded.analysis.verdict).toBe('Advance')
+  })
+
+  it('invalidates same-count replacement and reorder before saved results are displayed', () => {
+    const parcelA = '33333333-3333-4333-8333-333333333333'
+    const parcelB = '44444444-4444-4444-8444-444444444444'
+    const parcelC = '77777777-7777-4777-8777-777777777777'
+    const base = makeLegacySite()
+    base.analysis = analyzeSite(base.coordinates, { ...EMPTY_SITE_INPUTS, ...base.inputs })
+    base.v2Binding = { workspaceId: '11111111-1111-4111-8111-111111111111', siteId: '22222222-2222-4222-8222-222222222222', siteVersion: 3, connectedParcelIds: [parcelA, parcelB] }
+    base.assemblyEnrichment = {
+      jobId: '66666666-6666-4666-8666-666666666666', status: 'succeeded', siteSnapshotId: '55555555-5555-4555-8555-555555555555', siteVersion: 3, isCurrentSiteVersion: true, isCurrentInputs: true, intendedUse: 'residential', analyzedParcelIds: [parcelA, parcelB], receivedAt: '2026-08-12T00:00:00Z',
+      summary: { parcelCount: 2, grossGisAcres: 10, appraisalAcres: null, ownershipCount: null, isContiguous: true, uniqueConstraintAcres: 2, mappedUnconstrainedAcres: 8, dataCompleteness: 80, isFullSiteAnalysis: true },
+      metrics: [], evidence: [], score: { profileKey: 'profile', profileVersion: 1, overallScore: 70, confidence: 75, recommendation: 'advance', components: [], redFlags: [], openQuestions: [] },
+    }
+    const replacement = { ...base, id: 'replacement', parcels: [{ id: parcelA }, { id: parcelC }] }
+    const reordered = { ...base, id: 'reordered', parcels: [{ id: parcelB }, { id: parcelA }] }
+    localStorage.setItem(STORAGE_KEY_V2, JSON.stringify([replacement, reordered]))
+
+    const loaded = loadSites()
+
+    expect(loaded).toHaveLength(2)
+    expect(loaded.every((site) => site.assemblyEnrichment === undefined)).toBe(true)
+    expect(loaded.every((site) => site.analysis.finalScore !== 70)).toBe(true)
+    expect(loaded.every((site) => site.analysis.verdict === 'Assembly-wide enrichment required')).toBe(true)
+  })
+
+  it('invalidates a persisted residential result when intended use changes', () => {
+    const assembled = makeLegacySite()
+    assembled.inputs = { ...EMPTY_SITE_INPUTS, ...assembled.inputs, intendedUse: 'industrial' }
+    assembled.analysis = analyzeSite(assembled.coordinates, assembled.inputs)
+    assembled.parcels = [{ id: 'A' }]
+    assembled.v2Binding = { workspaceId: '11111111-1111-4111-8111-111111111111', siteId: '22222222-2222-4222-8222-222222222222', siteVersion: 3 }
+    assembled.assemblyEnrichment = {
+      jobId: '66666666-6666-4666-8666-666666666666', status: 'succeeded', siteSnapshotId: '55555555-5555-4555-8555-555555555555', siteVersion: 3, isCurrentSiteVersion: true, isCurrentInputs: true, intendedUse: 'residential', receivedAt: '2026-08-12T00:00:00Z',
+      summary: { parcelCount: 1, grossGisAcres: 10, appraisalAcres: null, ownershipCount: null, isContiguous: true, uniqueConstraintAcres: 2, mappedUnconstrainedAcres: 8, dataCompleteness: 80, isFullSiteAnalysis: true },
+      metrics: [], evidence: [], score: { profileKey: 'profile', profileVersion: 1, overallScore: 70, confidence: 75, recommendation: 'advance', components: [], redFlags: [], openQuestions: [] },
+    }
+    localStorage.setItem(STORAGE_KEY_V2, JSON.stringify([assembled]))
+    const [loaded] = loadSites()
+    expect(loaded.assemblyEnrichment).toBeUndefined()
+    expect(loaded.analysis.finalScore).not.toBe(70)
+  })
+
+  it('rejects corrupt canonical bindings and enrichment payloads', () => {
+    const base = makeLegacySite()
+    base.analysis = analyzeSite(base.coordinates, { ...EMPTY_SITE_INPUTS, ...base.inputs })
+    const corruptBinding = { ...base, id: 'bad-binding', v2Binding: { workspaceId: 'invented', siteId: 'also-invented', siteVersion: 1 } }
+    const corruptEnrichment = { ...base, id: 'bad-enrichment', assemblyEnrichment: { status: 'succeeded', summary: { parcelCount: 2 }, score: {} } }
+    localStorage.setItem(STORAGE_KEY_V2, JSON.stringify([corruptBinding, corruptEnrichment]))
+    expect(loadSites()).toEqual([])
   })
 
   it('preserves user inputs during migration', () => {
@@ -158,12 +261,22 @@ describe('storage', () => {
     expect(loadSites()).toEqual([])
   })
 
-  it('clearSavedSites removes both storage keys', () => {
+  it('clearSavedSites removes anonymous, owner-scoped, and pending recovery keys', () => {
     localStorage.setItem(STORAGE_KEY_V2, '[]')
     localStorage.setItem(STORAGE_KEY_V1, '[]')
+    localStorage.setItem(ownerScopedStorageKey('abcdef0123456789'), '[]')
+    localStorage.setItem('landlens.cloud-cache-owner.v1', 'abcdef0123456789')
+    localStorage.setItem('landlens.cloud-pending-deletes.v1.abcdef0123456789', '[]')
+    localStorage.setItem('landlens.pending-canonical-deletes.v1', '[]')
+    localStorage.setItem('unrelated', 'preserved')
     clearSavedSites()
     expect(localStorage.getItem(STORAGE_KEY_V2)).toBeNull()
     expect(localStorage.getItem(STORAGE_KEY_V1)).toBeNull()
+    expect(localStorage.getItem(ownerScopedStorageKey('abcdef0123456789'))).toBeNull()
+    expect(localStorage.getItem('landlens.cloud-cache-owner.v1')).toBeNull()
+    expect(localStorage.getItem('landlens.cloud-pending-deletes.v1.abcdef0123456789')).toBeNull()
+    expect(localStorage.getItem('landlens.pending-canonical-deletes.v1')).toBeNull()
+    expect(localStorage.getItem('unrelated')).toBe('preserved')
   })
 
   it('saveSites returns a success result with the payload size', () => {

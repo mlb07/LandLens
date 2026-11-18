@@ -1,0 +1,84 @@
+{
+  "adapter_key": "us.tx.fort_bend.fbcad",
+  "adapter_version": "1.4.0",
+  "county_name": "Fort Bend",
+  "state_code": "TX",
+  "county_fips": "48157",
+  "publisher": "Fort Bend Central Appraisal District",
+  "dataset_key": "fbcad_parcels",
+  "dataset_title": "Fort Bend Central Appraisal District Parcels",
+  "source_url": "https://www.fbcad.org/gis-data/",
+  "license": null,
+  "coverage_description": "Fort Bend County, Texas appraisal parcels",
+  "update_cadence": "annual with preliminary and certified releases",
+  "limitations": [
+    "Appraisal parcel geometry is for screening and is not a survey.",
+    "The source contract uses a conservative WGS84 Fort Bend envelope plus 0.02 degree tolerance only as a wrong-county guard; it is not a county boundary or proof of complete coverage.",
+    "Owner and appraisal attributes may have separate publication and privacy constraints.",
+    "Source identifiers can change after parcel splits, merges, or appraisal-system updates."
+  ],
+  "identifier_namespace": "fbcad.property_id",
+  "identifier_fields": [
+    "PropertyNumber",
+    "PROPNUMBER",
+    "Property_N"
+  ],
+  "attribute_join_fields": [
+    "PropertyNumber",
+    "PROPNUMBER",
+    "Property_N"
+  ],
+  "field_aliases": {
+    "appraisal_acres": ["LandSizeAC", "LANDSIZEAC", "Land_Size1", "land_acres", "LAND_ACRES", "legal_acreage", "LEGAL_ACREAGE", "acres", "ACRES"],
+    "situs_address": ["Situs", "situs", "SITUS", "situs_addr", "SITUS_ADDR", "site_addr", "SITE_ADDR"],
+    "legal_description": ["Legal", "legal_desc", "LEGAL_DESC", "legal", "LEGAL"],
+    "land_use_code": ["LandStateCode", "Land_State_Code", "Land_State", "land_state", "LAND_STATE", "land_use", "LAND_USE", "state_cd", "STATE_CD"],
+    "market_value": ["TotalValue", "TOTALVALUE", "Total_Valu", "market_value", "MARKET_VALUE", "market_val", "MARKET_VAL"],
+    "appraised_value": ["appraised_value", "APPRAISED_VALUE", "appraised_val", "APPRAISED_VAL"],
+    "assessed_value": ["assessed_value", "ASSESSED_VALUE", "assessed_val", "ASSESSED_VAL"],
+    "land_value": ["LandValue", "LANDVALUE", "Land_Value", "land_value", "LAND_VALUE"],
+    "improvement_value": ["ImprovementValue", "IMPVALUE", "Improvemen", "improvement_value", "IMPROVEMENT_VALUE"]
+  },
+  "source_contract": {
+    "manifest_required": true,
+    "manifest_kinds": ["operator_asserted_official_download"],
+    "source_urls": ["https://www.fbcad.org/gis-data/"],
+    "required_fields": [
+      "Property_N",
+      "Land_Size1",
+      "Total_Valu",
+      "Land_Value",
+      "Improvemen"
+    ],
+    "required_nonblank_fields": [
+      "Property_N",
+      "Land_Size1",
+      "Total_Valu",
+      "Land_Value",
+      "Improvemen"
+    ],
+    "required_numeric_fields": [
+      "Land_Size1",
+      "Total_Valu",
+      "Land_Value",
+      "Improvemen"
+    ],
+    "required_nonnegative_fields": [
+      "Land_Size1",
+      "Total_Valu",
+      "Land_Value",
+      "Improvemen"
+    ],
+    "record_equalities": {},
+    "expected_geometry_types": ["polygon"],
+    "geography": {
+      "country": "US", "state_code": "TX", "county_fips": "48157",
+      "wgs84_bounds": [-96.10, 29.25, -95.41, 29.80], "tolerance_degrees": 0.02
+    }
+  },
+  "source_crs_fallback": "EPSG:2278",
+  "area_crs": "EPSG:2278",
+  "output_crs": "EPSG:4326",
+  "acre_square_units": 43560.0,
+  "minimum_geometry_area_acres": 0.000001
+}

@@ -2,6 +2,25 @@
 
 This is the living source of truth for what was planned, what was decided, what was implemented, and what remains. Update it whenever project scope or implementation changes.
 
+## 2026-08-15 — Nationwide ZIP-to-county map navigation
+
+- Separated area navigation from parcel selection. A ZIP search no longer screens whichever parcel happens to contain a returned ZIP centroid.
+- Added free, keyless nationwide ZIP lookup through the Census Bureau's 2020 ZIP Code Tabulation Area reference and current TIGERweb county boundaries. The full county or county equivalent containing the ZIP-area center is outlined and fitted; American Samoa falls back to its Census territory boundary because TIGERweb publishes no county equivalent there. Analysis remains disabled, and the user must zoom in and click the intended parcel before any screening begins.
+- Expanded ZIP navigation jurisdiction recognition beyond the 50 states to Washington, D.C., Puerto Rico, the U.S. Virgin Islands, Guam, the Northern Mariana Islands, and American Samoa. Non-geographic military, organization, and post-office-only ZIPs remain honest search fallbacks rather than invented land polygons.
+- ZIP searches can change the active state automatically. Mail-only and organization ZIPs without Census land polygons fall back to a user-triggered postal-place result and still open the containing county; the UI does not invent a ZIP polygon.
+- Added an exact proxy allowlist for the Census ZCTA layer and a bounded Nominatim search contract, including identifiable proxy requests and cached user-triggered usage.
+- Verified Fort Bend ZIP 77441 and cross-state ZIP 90210 against the live free services with no console errors. Added unit, policy, and Chromium regressions proving ZIP navigation performs no parcel lookup until the map is clicked.
+
+## 2026-08-13 — Free local county screener and release hardening
+
+- Replaced county-code entry with State and County-name controls; Fort Bend County is the default and users never need to know a FIPS code or API URL.
+- Added a zero-cost local PostGIS workflow, a loopback-only trusted development bridge, automatic workspace bootstrap, and an end-to-end local verifier. Production builds cannot inherit local endpoints or credentials.
+- Prepared the official FBCAD 2026 certified parcel release under a checksum-bound, independently reviewed complete-coverage contract. Identity uses the semantic property number consistently across archive and service formats; geometry parts are safely coalesced; required appraisal facts, geography, numeric ranges, and source lineage fail closed.
+- Partitioned parcel metric publication, freshness, locks, and indexes by county so one state's load or refresh does not block or invalidate another. Added O(1) county and spatial release tokens, normalized indexed dataset coverage, exact layer-artifact lineage, bounded evidence cleanup, and current-version safety checks.
+- Hardened the public data proxy to exact read-only provider operations and per-service reviewed parcel fields, including query predicates. The standalone proxy is loopback-only by default and bounds request, response, and cache sizes.
+- Updated the public Fort Bend fallback to the current free FBCAD service and removed unaudited easement pseudo-adapters that could imply a false negative.
+- Verification: 42 frontend files / 383 tests, 347 V2 tests plus five real PostGIS checks, two Chromium flows, ESLint, Ruff, architecture policy, generated provider policy, production build, migration runtime, and production-dependency audit all pass.
+
 ## Product statement
 
 LandLens is a lightweight, browser-based US land intelligence website. A user chooses a state, searches for a location or clicks its map, adds information they know about the land, and receives a transparent preliminary development feasibility score from 0–100.
@@ -169,8 +188,8 @@ Completed:
 - **Optional public-source trend:** 2019–2024 ACS 5-year tract population change when a Census API key is configured.
 - **User supplied:** acres, price, intended use, stated road frontage, stated utility proximity, zoning notes, and personal notes. These are not independently verified.
 - **Never fabricated:** if an official service fails, lacks coverage, or is not configured, its category is shown as unavailable and excluded from the weighted calculation. LandLens requires at least 50% weighted evidence before displaying an overall score.
-- **Parcel coverage:** 58 verified adapters reach all 50 states — 34 with statewide or statewide-mosaic sources, and 16 (AL, AZ, CA, GA, IL, KS, KY, LA, MI, MO, NM, OK, PA, SC, SD, TX) covered only inside registered county/city bounds. Statewide count and county-only count are asserted in `src/data/coverageProvider.test.ts` so the claim cannot drift again. Sonoma County, CA; Wyandotte County, KS; and statewide Mississippi close the former CA/KS/MS gaps. State mosaics and county layers can still contain local gaps. Name and assessor acreage are filled only from returned official fields; when acreage is absent, LandLens calculates mapped acreage from the returned official polygon and labels it as mapped.
-- **Normalized parcel facts:** 57 adapters normalize every verified development-relevant public field their source publishes; one geometry-only source is explicitly audited as having no usable public fact fields. Facts persist with saved sites and print in reports. Owner and mailing fields are deliberately excluded.
+- **Parcel coverage:** 59 verified adapters reach all 50 states — 34 with statewide or statewide-mosaic sources, and 16 (AL, AZ, CA, GA, IL, KS, KY, LA, MI, MO, NM, OK, PA, SC, SD, TX) covered only inside registered county/city bounds. Fort Bend County now has an explicit official adapter in addition to the prior Texas sources. Statewide count and county-only count are asserted in `src/data/coverageProvider.test.ts` so the claim cannot drift again. Sonoma County, CA; Wyandotte County, KS; and statewide Mississippi close the former CA/KS/MS gaps. State mosaics and county layers can still contain local gaps. Name and assessor acreage are filled only from returned official fields; when acreage is absent, LandLens calculates mapped acreage from the returned official polygon and labels it as mapped.
+- **Normalized parcel facts:** 58 adapters normalize every verified development-relevant public field their source publishes; one geometry-only source is explicitly audited as having no usable public fact fields. Facts persist with saved sites and print in reports. Owner and mailing fields are deliberately excluded from the browser product.
 - **Local entitlement/utility evidence:** source-faithful jurisdiction packs now cover Austin, Houston, Dallas, and Charlotte behind a national pack registry. Austin includes its exact-use matrix and principal RR/SF standards; Houston preserves its no-citywide-zoning framework; Dallas applies Chapter 51A family logic and high-impact overlays; Charlotte applies UDO family/overlay logic. Special districts, superseding controls, plats, deed restrictions, exact capacity, and legal interpretations remain controlling.
 - **Unavailable:** authoritative nationwide parcel boundaries, parcel ownership verification, legal access, utility capacity commitments, comparable sales, project-specific market feasibility, and survey/engineering-grade net buildable acreage.
 - **All 14 scoring categories are now wired to data sources.** Stormwater uses a USGS drainage proxy. Easements uses a local adapter framework that returns "unavailable — title/ALTA required" when no local GIS adapter is registered for the jurisdiction.
@@ -206,6 +225,77 @@ The official-data provider, scoring layer, and parcel-provider interface are sep
 13. ~~Normalize and persist development-relevant assessor parcel attributes.~~ **Done: rich facts from FL/CT/MT/NY and all eight Texas county parcel sources, dedicated explorer/report surfaces, privacy filtering, scoring use for parcel zoning/utilities/frontage, unit contracts, live schema checks, and E2E persistence coverage.**
 
 ## Change log
+
+### 2026-08-12 — V2 complete-site enrichment, screener, and national rollout machinery
+
+- Completed the reusable V2 calculation path rather than creating a Fort Bend-only fork. A canonical
+  site can contain one or many immutable parcel snapshots; PostGIS unions the assembly, calculates
+  gross acreage, appraisal comparison, ownership fragmentation, contiguity, configured constraint
+  intersections, unique mapped constraint acreage, mapped-unconstrained acreage, road/district/
+  demographic context, evidence completeness, fatal gates, five explainable residential components,
+  and advance/hold/reject output. Every result is tied to a site version, calculation/profile version,
+  source artifacts, input fingerprint, and immutable evidence snapshot. Changed membership, intended
+  use, source inputs, or freshness invalidates stale results instead of silently reusing them.
+- Added an authenticated canonical-site connection flow to the existing React product. It creates or
+  resumes a V2 site only in an explicitly configured workspace, optimistically synchronizes exact
+  ordered parcel membership and metadata, requests full-site enrichment, and persists only strictly
+  validated results. Single-parcel sites may use V2 too. Rejected/noncontiguous results are held out
+  of portfolio ranking, and legacy parcel scores are never presented as complete-site facts.
+- Added a public, version-pinned countywide parcel screener over precomputed metrics and a bounded,
+  index-friendly PostGIS vector-tile endpoint. Filters cover acreage, mapped-unconstrained acreage,
+  floodway/floodplain/wetland/slope percentages, arterial distance, school district, MUD/CCN context,
+  the explicitly labeled likely-unimproved proxy, and evidence completeness. A requested metric that
+  is not actually indexed returns an error instead of being ignored.
+- Added auditable ArcGIS acquisition with object-ID inventory completeness, explicit safe fields,
+  retry/redirect/body bounds, polygon/line/point support, atomic artifact manifests, and checksums.
+  County and spatial imports are idempotent and temporal; destructive reconciliation is opt-in and
+  additionally requires a matching positive complete manifest plus zero rejected records. Canonical
+  parcel omissions are soft-retired; partial releases preserve prior records.
+- Added the second verified canonical county adapter for Harris. Brazoria, Montgomery, and Waller are
+  intentionally marked blocked until their authoritative source, stable field contract, freshness,
+  terms, or bulk-use path is verified. Added executable Fort Bend contracts for FEMA special flood
+  hazard area, FEMA floodway, and a bounded NWI extract; `coverage_complete` remains false until an
+  acquired release and geographic coverage are independently validated. No missing Houston layer or
+  county is fabricated as complete.
+- Hardened privacy and the service boundary: ownership/taxpayer/grantee/mailing aliases are rejected
+  from acquisition and adapter configs, public raw attributes and owner results stay redacted, the
+  hosted worker strips spoofed identity headers, portfolio partitions use a stable site-specific user
+  ID digest, and public/canonical requests are bounded and protected by an isolate-local abuse
+  throttle; production deployments still require account-level WAF/rate-limit rules for a global
+  quota. Exact owner-data access stays
+  disabled until parcel-specific dataset authorization exists.
+- The every-state plan is explicit: Fort Bend proves the complete package; Houston growth counties
+  prove repeatable local acquisition; broader Texas proves multi-authority operations; each remaining
+  state then plugs adapters into the same source/artifact/parcel/snapshot/layer/metric/evidence/job
+  model. National schema, ingestion formats, vector tiles, and metric definitions already support
+  that sequence. What scales by configuration is implemented; source verification and data operations
+  remain deliberately incremental because public parcel authority is fragmented.
+- Operational truth: this repository contains the application and data pipeline, not a bundled
+  production county database. Real canonical results require a running PostgreSQL/PostGIS service,
+  applied migrations, source artifacts acquired under verified terms/vintages, successful ingestion
+  reports, refreshed parcel metrics, an authorized workspace, and a private Sites tunnel. Until then,
+  the new UI reports canonical setup unavailable and the existing 50-state point screen continues to
+  work through its public adapters.
+- Final validation for this milestone: 40 frontend/Worker/provider test files and 367 tests pass,
+  plus 281 V2 backend/ingestion/security tests with one expected real-PostGIS environment skip.
+  ESLint, Ruff, Ruff formatting, TypeScript/Vite production build, Playwright (2 Chromium flows),
+  architecture checks, seven parsed SQL migrations, locked dependencies, and dependency audits pass.
+  The live provider verifier now constructs 80 external checks; provider outages remain visible and
+  are not converted into successful evidence.
+- Replaced the parcel screener's user-facing state/FIPS inputs with state and county names. County
+  names come from the free, read-only U.S. Census Bureau 2025 TIGERweb county directory, while the
+  five-digit county identifier stays internal. Deployment notices now describe data availability in
+  plain language rather than exposing API URLs or environment-variable instructions to users.
+
+### 2026-08-12 — V2 canonical foundation, Fort Bend ingestion, and multi-parcel sites
+
+- Preserved the nationwide React/Vite application and added a parallel V2 backend foundation under `v2/`: FastAPI, async SQLAlchemy, PostgreSQL/PostGIS, a 24-table canonical schema, stable LandLens parcel UUIDs, versioned parcel snapshots and identifiers, source artifacts/records/jobs, provenance, parcel relationships, workspaces, multi-parcel sites, evidence, metrics, and versioned score results. The schema is deliberately national; future counties and states plug in through adapters rather than receiving bespoke databases.
+- Implemented the first ingestion vertical slice for Fort Bend County. The config-backed pipeline accepts GeoJSON, GeoPackage, shapefile, CSV attribute joins, local files, and ZIP archives; hashes source artifacts, validates and repairs geometry, transforms acreage in an appropriate projected CRS, performs deterministic idempotent upserts, records job outcomes, and writes a reconciliation report. Ownership is not ingested in this slice.
+- Added the official Fort Bend County parcel service to the current browser's verified public-adapter registry and allow-list. When `VITE_V2_API_URL` is configured, parcel selection prefers the canonical API and safely falls back to the existing live nationwide adapter registry.
+- Upgraded the site model from an implicit one-parcel assumption to an ordered parcel assembly. Users can add, remove, and clear parcels; all boundaries and identifiers persist through cloud/browser saves, migration, reports, comparison, backup, CSV, and GeoJSON exports. Legacy one-parcel saves upgrade automatically.
+- Enforced an evidence-safety boundary for assemblies: a score, hard-gate result, economics calculation, or mapped constraint envelope from the last selected parcel is never presented as a result for the whole site. Multi-parcel sites show **Assembly-wide enrichment required** until the V2 site-wide processing pipeline exists.
+- This is the first reusable implementation milestone, not the end of the nationwide roadmap. Fort Bend remains the proving ground for ingestion and site enrichment; Waller, western Harris, other Houston growth counties, broader Texas, and every other state follow by adding source adapters and processing jobs to the same canonical model.
+- Verification: 32 frontend test files / 291 tests and 33 V2 backend/ingestion/security/temporal tests pass. ESLint, Ruff, architecture verification, the locked Python environment, and the production TypeScript/Vite build pass. The SQLAlchemy/PostGIS schema compiles, but the live migration still requires verification against a running PostGIS service because Docker was unavailable in this environment.
 
 ### 2026-07-27 — Evidence-safe gates, durable portfolios, and hosted service boundary
 
