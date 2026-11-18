@@ -384,9 +384,9 @@ function App() {
       // doesn't persist across coordinate changes.
       if (result.status !== 'found') {
         overlaysRef.current = null
-    hazardsRef.current = null
+        hazardsRef.current = null
         setOverlays(null)
-    setHazards(null)
+        setHazards(null)
         setOverlaysLoading(false)
       } else {
         setOverlaysLoading(true)
@@ -427,17 +427,21 @@ function App() {
     if (!parcelBoundary) return
     const controller = new AbortController()
     let current = true
-    void fetchParcelOverlays(parcelBoundary, controller.signal, ({ data }) => {
-      if (!current) return
-      overlaysRef.current = data
-      setOverlays(data)
-      setAnalysis(analyzeSite(coordinates, inputsRef.current, officialDataRef.current, true, data, hazardsRef.current, parcelRef.current))
-    }, activeStateCode, coordinates).then((data) => {
-      if (!current) return
-      overlaysRef.current = data
-      setOverlays(data)
-      setOverlaysLoading(false)
-      setAnalysis(analyzeSite(coordinates, inputsRef.current, officialDataRef.current, true, data, hazardsRef.current, parcelRef.current))
+    void fetchParcelOverlays(parcelBoundary, {
+      signal: controller.signal,
+      stateCode: activeStateCode,
+      coordinates,
+      getSetbackInputs: () => ({
+        intendedUse: inputsRef.current.intendedUse,
+        standards: jurisdictionSetbackStandards(officialDataRef.current?.zoning?.value?.profile),
+      }),
+      onProgress: ({ data, pending }) => {
+        if (!current) return
+        overlaysRef.current = data
+        setOverlays(data)
+        if (pending.length === 0) setOverlaysLoading(false)
+        setAnalysis(analyzeSite(coordinates, inputsRef.current, officialDataRef.current, true, data, hazardsRef.current, parcelRef.current))
+      },
     }).catch(() => {
       if (!current) return
       setOverlaysLoading(false)
@@ -450,9 +454,7 @@ function App() {
 
   const jurisdictionProfile = officialData?.zoning?.value?.profile
 
-  // Recompute setbacks and net developable acreage when the intended use or
-  // local zoning profile changes. Registered jurisdiction standards replace
-  // generic defaults only when the local pack marks them as applicable.
+  // Recompute immediately when inputs change between provider responses or after loading.
   useEffect(() => {
     if (!parcelBoundary || !overlaysRef.current) return
     const updated = recomputeSetbackAndNetDevelopable(

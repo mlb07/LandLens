@@ -169,7 +169,7 @@ export const PARCEL_QUERY_FIELDS = Object.freeze({
     "total_valu",
     "year_built"
   ],
-  "gisweb.fbcad.org/arcgis/rest/services/hosted/fbcad_public_data/featureserver/0": [
+  "gisweb.fbcad.org/arcgis/rest/services/hosted/fbcadpublicdata/featureserver/0": [
     "impvalue",
     "land_state_code",
     "landsizeac",
@@ -753,7 +753,7 @@ export const PARCEL_QUERY_FIELDS = Object.freeze({
     "taxparcelid",
     "taxrollyear"
   ],
-  "services8.arcgis.com/hnd1ncqt6vgogn1z/arcgis/rest/services/mcrc_public_parcels/featureserver/0": [
+  "services8.arcgis.com/hnd1ncqt6vgogn1z/arcgis/rest/services/mcrc_public_parcels/featureserver/1": [
     "account_number",
     "acreage",
     "parcel_number",
@@ -900,8 +900,7 @@ export const PARCEL_QUERY_FIELDS = Object.freeze({
     "situsaddrs",
     "subname",
     "totalacres",
-    "totalsqft",
-    "totalvalue"
+    "totalsqft"
   ],
   "services2.arcgis.com/0njdxxmjp53hzwpd/arcgis/rest/services/parceldataservice_2_view/featureserver/0": [
     "acres",
@@ -1008,7 +1007,6 @@ export const PARCEL_QUERY_FIELDS = Object.freeze({
     "yearbuilt"
   ],
   "gis.minnehahacounty.gov/minnemap/rest/services/parcels/mapserver/0": [
-    "assmnt_year",
     "frontfoot",
     "full_address",
     "legal_desc",

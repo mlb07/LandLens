@@ -141,6 +141,36 @@ test('saves a site, compares it, and opens its report', async ({ page }) => {
   await expect(page.getByText('Lot 7 Block A', { exact: true })).toBeVisible()
 })
 
+test('keeps Austin setbacks when a delayed parcel overlay finishes', async ({ page }) => {
+  const floodRequest = Promise.withResolvers<void>()
+  const releaseFlood = Promise.withResolvers<void>()
+  await page.route('https://hazards.fema.gov/**', async (route) => {
+    const params = new URL(route.request().url()).searchParams
+    if (params.get('geometryType') !== 'esriGeometryPolygon') return route.fallback()
+    floodRequest.resolve()
+    await releaseFlood.promise
+    await route.fulfill({ json: { features: [] } })
+  })
+
+  try {
+    await page.goto('/')
+    await page.getByRole('textbox', { name: 'Search Texas location' }).fill('101 Main Street')
+    await page.getByRole('button', { name: 'Search', exact: true }).click()
+    await page.getByRole('button', { name: /101 Main Street, Austin/i }).click()
+    await floodRequest.promise
+
+    const screeningNote = page.locator('.point-screen-note')
+    const loading = page.getByText(/Running parcel-wide flood/)
+    await expect(loading).toBeVisible()
+    await expect(screeningNote).toContainText('Setbacks use mapped jurisdiction base-district values')
+    releaseFlood.resolve()
+    await expect(loading).toHaveCount(0)
+    await expect(screeningNote).toContainText('Setbacks use mapped jurisdiction base-district values')
+  } finally {
+    releaseFlood.resolve()
+  }
+})
+
 test('anonymous visitors can save a portfolio on their device', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByRole('button', { name: /On-device portfolio/i })).toBeVisible()

@@ -1,9 +1,9 @@
+import { DALLAS_BASE_ZONING_LAYER, DALLAS_OVERLAY_LAYER_IDS, DALLAS_ZONING_URL } from '../../../../shared/provider-endpoints.ts'
 import type { Coordinates, DataProvenance, IntendedUse, JurisdictionOverlay, JurisdictionProfile, JurisdictionUseStatus, ProposedUseAssessment, ProposedUseDefinition } from '../../../types/site'
 import { externalRequest } from '../../externalRequest'
 import type { JurisdictionPack } from '../types'
 
 export const DALLAS_BOUNDS = { south: 32.61, west: -97.00, north: 33.02, east: -96.55 }
-export const DALLAS_ZONING_URL = 'https://egis.dallascityhall.com/arcgis/rest/services/Sdc_public/Zoning/MapServer'
 export const DALLAS_CODE_URL = 'https://dallascityhall.com/departments/pnv/Pages/Zoning-Resources.aspx'
 export const DALLAS_FORWARD_URL = 'https://dallascityhall.com/departments/pnv/Forward-Dallas/Pages/default.aspx'
 
@@ -13,7 +13,6 @@ const DALLAS_PROVENANCE: DataProvenance = {
   coverageNote: 'Official point identify across base zoning and high-impact zoning overlays. District-family compatibility is conservative and does not replace Chapter 51A use regulations, an SUP/PD/CD ordinance, deed restrictions, overlay standards, or an official zoning verification letter. ForwardDallas is advisory and does not rezone property.',
 }
 
-const OVERLAY_LAYER_IDS = [0, 2, 4, 5, 7, 8, 9, 12, 14, 16, 17, 18, 19]
 
 export const DALLAS_PROPOSED_USES: ProposedUseDefinition[] = [
   { key: 'dallas-detached', label: 'Single-family dwelling', codeLabel: 'Single-family use', group: 'Residential', intendedUse: 'residential' },
@@ -96,7 +95,7 @@ async function identifyZoning(coordinates: Coordinates, signal?: AbortSignal) {
   signal?.addEventListener('abort', abort, { once: true })
   try {
     const delta = 0.002
-    const params = new URLSearchParams({ f: 'json', geometry: `${coordinates.lng},${coordinates.lat}`, geometryType: 'esriGeometryPoint', sr: '4326', tolerance: '1', mapExtent: `${coordinates.lng - delta},${coordinates.lat - delta},${coordinates.lng + delta},${coordinates.lat + delta}`, imageDisplay: '800,600,96', returnGeometry: 'false', returnFieldName: 'true', layers: `all:${[15, ...OVERLAY_LAYER_IDS].join(',')}` })
+    const params = new URLSearchParams({ f: 'json', geometry: `${coordinates.lng},${coordinates.lat}`, geometryType: 'esriGeometryPoint', sr: '4326', tolerance: '1', mapExtent: `${coordinates.lng - delta},${coordinates.lat - delta},${coordinates.lng + delta},${coordinates.lat + delta}`, imageDisplay: '800,600,96', returnGeometry: 'false', returnFieldName: 'true', layers: `all:${[DALLAS_BASE_ZONING_LAYER, ...DALLAS_OVERLAY_LAYER_IDS].join(',')}` })
     const response = await externalRequest(`${DALLAS_ZONING_URL}/identify?${params}`, { signal: controller.signal })
     if (!response.ok) throw new Error(`Dallas GIS service returned ${response.status}`)
     const data = await response.json() as { results?: Array<{ layerId: number; layerName: string; attributes?: Record<string, string | number | null> }>; error?: { message?: string } }
@@ -124,10 +123,10 @@ export const dallasJurisdictionPack: JurisdictionPack = {
   async query(coordinates, signal) {
     try {
       const results = await identifyZoning(coordinates, signal)
-      const base = results.find((result) => result.layerId === 15)?.attributes
+      const base = results.find((result) => result.layerId === DALLAS_BASE_ZONING_LAYER)?.attributes
       const district = firstValue(base ?? {}, ['ZONE_DIST', 'LONG_ZONE_DIST']) || ''
       if (!district) return { available: false, provenance: DALLAS_PROVENANCE, error: 'No Dallas base zoning district was returned at this point.' }
-      const overlays = results.filter((result) => result.layerId !== 15).map((result) => ({ name: result.layerName, layerId: result.layerId, detail: firstValue(result.attributes ?? {}, ['SPECIFICUSE', 'COMMON_NAME', 'NAME', 'DISTRICT_NAME', 'SUP_NUM', 'DEED_RES', 'HM_OVERLAY', 'PM_OVERLAY', 'SPSD_NAME', 'P_OVERLAY', 'CORRIDOR_NAME', 'DDO_NUM', 'ORD_NUM']) }))
+      const overlays = results.filter((result) => result.layerId !== DALLAS_BASE_ZONING_LAYER).map((result) => ({ name: result.layerName, layerId: result.layerId, detail: firstValue(result.attributes ?? {}, ['SPECIFICUSE', 'COMMON_NAME', 'NAME', 'DISTRICT_NAME', 'SUP_NUM', 'DEED_RES', 'HM_OVERLAY', 'PM_OVERLAY', 'SPSD_NAME', 'P_OVERLAY', 'CORRIDOR_NAME', 'DDO_NUM', 'ORD_NUM']) }))
       const profile = buildDallasProfile({ district, longName: firstValue(base ?? {}, ['LONG_ZONE_DIST']), commonName: firstValue(base ?? {}, ['COMMON_NAME']), pdNumber: firstValue(base ?? {}, ['PD_NUM']), cdNumber: firstValue(base ?? {}, ['CD_NUM']), ordinance: firstValue(base ?? {}, ['ORD_NUM']), overlays })
       return { available: true, value: { zoningCode: profile.zoningCode, baseDistrict: profile.baseDistrict, jurisdiction: profile.jurisdictionLabel, profile }, provenance: DALLAS_PROVENANCE }
     } catch (error) {

@@ -3,7 +3,7 @@ import { EMPTY_SITE_INPUTS, type ElectricService, type IntendedUse, type LegalAc
 import { jurisdictionSetbackStandards } from './jurisdictions/setbackStandards'
 import { analysisForParcelAssembly, parcelsOfSite } from '../lib/siteParcels'
 import { fetchOfficialSiteData } from './officialDataProvider'
-import { fetchParcelOverlays, recomputeSetbackAndNetDevelopable } from './parcelOverlayProvider'
+import { fetchParcelOverlays } from './parcelOverlayProvider'
 import { fetchParcelAt, formatParcelAcres } from './parcelProvider'
 import { fetchRegionalHazards } from './regionalHazardProvider'
 import { findStateForPoint } from './states'
@@ -124,13 +124,13 @@ async function screenOne(row: BatchScreeningRow, signal?: AbortSignal): Promise<
       wastewaterPath: row.wastewaterPath ?? 'unknown',
       electricService: row.electricService ?? 'unknown',
     }
-    let overlays = parcel.status === 'found' && parcel.boundary
-      ? await fetchParcelOverlays(parcel.boundary, signal, undefined, state.code, coordinates)
-      : null
     const jurisdiction = official.zoning?.available ? official.zoning.value?.profile : undefined
-    if (overlays && parcel.status === 'found' && parcel.boundary) {
-      overlays = recomputeSetbackAndNetDevelopable(overlays, parcel.boundary, row.intendedUse, coordinates, jurisdictionSetbackStandards(jurisdiction))
-    }
+    const overlays = parcel.status === 'found' && parcel.boundary
+      ? await fetchParcelOverlays(parcel.boundary, {
+        signal, stateCode: state.code, coordinates,
+        getSetbackInputs: () => ({ intendedUse: row.intendedUse, standards: jurisdictionSetbackStandards(jurisdiction) }),
+      })
+      : null
     const analysis = analyzeSite(coordinates, inputs, official, parcel.status === 'found', overlays, hazards, parcel)
     const now = new Date().toISOString()
     const site: SavedSite = {
@@ -197,13 +197,13 @@ export async function rescreenSavedSite(saved: SavedSite, signal?: AbortSignal):
     fetchOfficialSiteData(coordinates, signal, undefined, saved.stateCode),
     fetchRegionalHazards(coordinates, signal),
   ])
-  let overlays = parcel.status === 'found' && parcel.boundary
-    ? await fetchParcelOverlays(parcel.boundary, signal, undefined, saved.stateCode, coordinates)
-    : null
   const jurisdiction = official.zoning?.available ? official.zoning.value?.profile : undefined
-  if (overlays && parcel.status === 'found' && parcel.boundary) {
-    overlays = recomputeSetbackAndNetDevelopable(overlays, parcel.boundary, saved.inputs.intendedUse, coordinates, jurisdictionSetbackStandards(jurisdiction))
-  }
+  const overlays = parcel.status === 'found' && parcel.boundary
+    ? await fetchParcelOverlays(parcel.boundary, {
+      signal, stateCode: saved.stateCode, coordinates,
+      getSetbackInputs: () => ({ intendedUse: saved.inputs.intendedUse, standards: jurisdictionSetbackStandards(jurisdiction) }),
+    })
+    : null
   const savedParcels = parcelsOfSite(saved)
   const currentSnapshot = parcel.status === 'found' && parcel.id
     ? { id: parcel.id, acres: parcel.acres, acreageKind: parcel.acreageKind, facts: parcel.facts, provenance: parcel.provenance, coordinates, boundary: parcel.boundary }

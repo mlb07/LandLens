@@ -79,7 +79,7 @@ describe('parcel provider contracts', () => {
   it('uses the official Fort Bend public parcel service', () => {
     const contract = getParcelProviderContracts().find((adapter) => adapter.id === 'fort-bend-county-parcels')
     expect(contract).toMatchObject({
-      queryUrl: 'https://gisweb.fbcad.org/arcgis/rest/services/Hosted/FBCAD_Public_Data/FeatureServer/0/query',
+      queryUrl: 'https://gisweb.fbcad.org/arcgis/rest/services/Hosted/FBCADPublicData/FeatureServer/0/query',
       source: 'Fort Bend County CAD parcel service',
     })
     expect(contract?.queryUrl).not.toContain('gisweb.fortbendcountytx.gov')
