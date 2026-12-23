@@ -4,7 +4,7 @@
 
 **Decision-first U.S. land screening using public GIS, parcel constraints, acquisition economics, and transparent scoring.**
 
-[Try the live demo](https://landlens-screen.mobrr.chatgpt.site/) · [Read the project record](docs/PROJECT_RECORD.md) · [Review privacy and data handling](PRIVACY.md)
+[Read the project record](docs/PROJECT_RECORD.md) · [Review privacy and data handling](PRIVACY.md)
 
 ![LandLens — decision-first U.S. land screening](public/og.png)
 
