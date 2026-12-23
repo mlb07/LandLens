@@ -31,7 +31,7 @@ try {
   ])
   await run(join(toolDirectory, 'node_modules', '.bin', 'drizzle-kit'), [
     'generate',
-    '--config', join(projectRoot, 'drizzle.config.ts'),
+    '--config', join(projectRoot, 'config', 'drizzle.config.ts'),
   ], { cwd: projectRoot })
 } finally {
   await rm(toolDirectory, { recursive: true, force: true })
