@@ -1,6 +1,6 @@
 {
   "compilerOptions": {
-    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.node.tsbuildinfo",
+    "tsBuildInfoFile": "../node_modules/.tmp/tsconfig.node.tsbuildinfo",
     "target": "es2023",
     "lib": ["ES2023", "DOM"],
     "module": "esnext",
@@ -20,5 +20,5 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["vite.config.ts", "drizzle.config.ts", "build/**/*.ts", "db/**/*.ts", "worker/index.ts", "shared/**/*.mjs"]
+  "include": ["../vite.config.ts", "drizzle.config.ts", "../build/**/*.ts", "../db/**/*.ts", "../worker/index.ts", "../shared/**/*.mjs"]
 }

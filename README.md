@@ -4,7 +4,7 @@
 
 **Decision-first U.S. land screening using public GIS, canonical parcels, site assemblies, and transparent evidence.**
 
-[Read the project record](docs/PROJECT_RECORD.md) · [Review privacy and data handling](PRIVACY.md)
+[Read the project record](docs/PROJECT_RECORD.md) · [Review privacy and data handling](docs/PRIVACY.md)
 
 ![LandLens — decision-first U.S. land screening](public/og.png)
 
@@ -151,7 +151,7 @@ The report leads with Kendall τ-b, includes Spearman ρ, shows where typical pa
 
 LandLens reads public services that vary in completeness, update schedule, terminology, and availability. A supported geography can still contain gaps. Parcel attributes may be coded or stale; mapped frontage is not proof of legal access; utility descriptors are not capacity commitments; public environmental screens do not replace field or professional diligence. Owner names and mailing addresses are intentionally excluded.
 
-See [PRIVACY.md](PRIVACY.md) for what the application stores and sends. The implementation history, architectural decisions, source coverage, and deferred work are maintained in [docs/PROJECT_RECORD.md](docs/PROJECT_RECORD.md).
+See [docs/PRIVACY.md](docs/PRIVACY.md) for what the application stores and sends. The implementation history, architectural decisions, source coverage, and deferred work are maintained in [docs/PROJECT_RECORD.md](docs/PROJECT_RECORD.md).
 
 ## License
 

@@ -12,7 +12,7 @@
     "proxy": "node server/data-proxy.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:e2e": "playwright test",
+    "test:e2e": "playwright test --config config/playwright.config.ts",
     "db:generate": "node scripts/generate-db-migration.mjs",
     "verify:providers": "node scripts/verify-provider-contracts.mjs",
     "verify:local-v2": "node scripts/verify-local-v2.mjs",
