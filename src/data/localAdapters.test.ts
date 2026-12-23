@@ -25,15 +25,14 @@ describe('localAdapters registry', () => {
     expect(summary.easements).toContain('Travis County, TX')
   })
 
-  it('registers the Travis County easement adapter via registerDefaultLocalAdapters and is idempotent', () => {
+  it('does not claim parcel-layer easement coverage without an audited flag', () => {
+    const before = getLocalCoverageSummary().easements.slice()
     registerDefaultLocalAdapters()
     registerDefaultLocalAdapters() // idempotent — should not duplicate
-    expect(hasLocalCoverage('easements', 'TX')).toBe(true)
     expect(hasLocalCoverage('zoningAtlas', 'TX')).toBe(true)
     expect(hasLocalCoverage('utilityCapacity', 'TX')).toBe(true)
     const summary = getLocalCoverageSummary()
-    const travis = summary.easements.filter((j) => j === 'Travis County, TX')
-    expect(travis).toHaveLength(1)
+    expect(summary.easements).toEqual(before)
     expect(summary.zoningAtlas).toContain('Austin/Travis jurisdiction pack')
     expect(summary.utilityCapacity).toContain('Austin/Travis jurisdiction pack')
   })

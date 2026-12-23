@@ -1,0 +1,32 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "PropertyNumber": " 001-002-000-0001 ",
+        "Situs": "100 TEST FARM RD, RICHMOND TX",
+        "Legal": "TEST TRACT A",
+        "LandSizeAC": "12.50",
+        "LandStateCode": "D1",
+        "TotalValue": "750000"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[-95.7900, 29.5900], [-95.7860, 29.5900], [-95.7860, 29.5940], [-95.7900, 29.5940], [-95.7900, 29.5900]]]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "CADReferenceNumber": "00000002",
+        "Situs": "200 TEST FARM RD, RICHMOND TX",
+        "LandSizeAC": "10.25"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[-95.7850, 29.5900], [-95.7810, 29.5900], [-95.7810, 29.5940], [-95.7850, 29.5940], [-95.7850, 29.5900]]]
+      }
+    }
+  ]
+}

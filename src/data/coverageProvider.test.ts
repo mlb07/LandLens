@@ -9,10 +9,17 @@ describe('coverage telemetry', () => {
     const coverage = getCoverageTelemetry({ lat: 30.2672, lng: -97.7431 }, 'TX')
     expect(coverage.national).toEqual({
       stateCount: 50, statewideStateCount: 34, countyOnlyStateCount: 16,
-      adapterCount: 58, enrichedAdapterCount: 57, auditedGeometryOnlyCount: 1,
+      adapterCount: 59, enrichedAdapterCount: 58, auditedGeometryOnlyCount: 1,
     })
     expect(coverage.current.parcelStatus).toBe('verified-here')
     expect(coverage.current.jurisdictionPacks).toContain('Austin/Travis jurisdiction pack')
+  })
+
+  it('reports verified Fort Bend County parcel coverage', () => {
+    const coverage = getCoverageTelemetry({ lat: 29.62, lng: -95.75 }, 'TX')
+    expect(coverage.current.parcelStatus).toBe('verified-here')
+    expect(coverage.current.parcelSources).toContain('Fort Bend County CAD parcel service')
+    expect(coverage.current.richFacts).toBe(true)
   })
 
   it('classifies every state as statewide or county-only, with no state counted twice', () => {

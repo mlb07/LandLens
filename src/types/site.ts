@@ -53,11 +53,25 @@ export type ScoreCategory =
   | 'market'          //  5  market support & absorption context
   | 'hazards'         //  4  regional hazards (wildfire, sea-level rise, radon)
 
+export interface DataProvenanceArtifact {
+  role: 'geometry' | 'attributes'
+  sourceUrl?: string
+  effectiveDate?: string
+  checksumSha256: string
+  contributedFields: string[]
+}
+
 export interface DataProvenance {
   source: string
   sourceUrl: string
   vintage?: string
   coverageNote?: string
+  /**
+   * Immutable artifacts that contributed to a canonical parcel record. The
+   * browser stores only this public, bounded projection of the V2 response;
+   * storage locations and unrecognized source fields are never retained.
+   */
+  artifacts?: DataProvenanceArtifact[]
 }
 
 export interface MetricResult {
@@ -123,12 +137,105 @@ export interface SavedSite {
   inputs: SiteInputs
   analysis: SiteAnalysis
   screeningArea?: ScreeningArea
+  // Ordered parcel assembly for V2 sites. `parcel` remains the compatibility
+  // mirror of the first item so older clients and integrations keep working.
+  parcels?: ParcelSnapshot[]
   parcel?: ParcelSnapshot
+  /** Explicit canonical IDs supplied by a trusted V2 site bridge. Never inferred from local IDs. */
+  v2Binding?: V2SiteBinding
+  /** Last verified complete-site result. This is separate from legacy point/parcel observations. */
+  assemblyEnrichment?: V2AssemblyEnrichment
   authority?: JurisdictionAuthority
   jurisdiction?: JurisdictionProfile
   buildableEnvelope?: BuildableEnvelopeSnapshot
   createdAt: string
   updatedAt: string
+}
+
+export interface V2SiteBinding {
+  workspaceId: string
+  siteId: string
+  siteVersion: number
+  /** Canonical UUIDs confirmed as members at the last successful sync step. */
+  connectedParcelIds?: string[]
+}
+
+export interface V2AssemblyMetric {
+  key?: string
+  category?: string
+  label?: string
+  value?: unknown
+  unit?: string | null
+  score?: number | null
+  status?: string
+  source?: string
+  effectiveDate?: string | null
+  limitation?: string | null
+  calculationVersion?: string
+  order?: number
+}
+
+export interface V2AssemblyEvidence {
+  key?: string
+  label?: string
+  source?: string
+  sourceUrl?: string
+  effectiveDate?: string | null
+  confidence?: number | null
+  limitation?: string | null
+  evidenceClass?: string
+  observedAt?: string
+  fresh?: boolean
+}
+
+export interface V2AssemblyScoreComponent {
+  key?: string
+  category?: string
+  label?: string
+  score?: number | null
+  weight?: number | null
+  explanation?: string
+  metricReferences?: unknown[]
+}
+
+export interface V2AssemblyEnrichment {
+  jobId: string
+  status: 'succeeded'
+  siteSnapshotId: string
+  /** Canonical site version the enrichment job actually analyzed. */
+  siteVersion: number
+  /** Backend affirmed this job analyzed the current canonical membership version. */
+  isCurrentSiteVersion: true
+  /** Backend affirmed all spatial artifacts/evidence match current inputs. */
+  isCurrentInputs: true
+  /** The only currently supported canonical scoring use. */
+  intendedUse: 'residential'
+  /** Exact ordered canonical parcel membership analyzed by this result. */
+  analyzedParcelIds?: string[]
+  receivedAt: string
+  summary: {
+    parcelCount: number
+    grossGisAcres: number | null
+    appraisalAcres: number | null
+    ownershipCount: number | null
+    isContiguous: boolean | null
+    uniqueConstraintAcres: number | null
+    mappedUnconstrainedAcres: number | null
+    dataCompleteness: number
+    isFullSiteAnalysis: true
+  }
+  metrics: V2AssemblyMetric[]
+  evidence: V2AssemblyEvidence[]
+  score: {
+    profileKey: string
+    profileVersion: string | number
+    overallScore: number | null
+    confidence: number
+    recommendation: 'advance' | 'hold' | 'reject' | null
+    components: V2AssemblyScoreComponent[]
+    redFlags: string[]
+    openQuestions: string[]
+  }
 }
 
 export interface BuildableEnvelopeSnapshot {
@@ -313,6 +420,8 @@ export interface ParcelSnapshot {
   acreageKind?: 'assessor' | 'mapped'
   facts?: ParcelFacts
   provenance?: DataProvenance
+  coordinates?: Coordinates
+  boundary?: ScreeningArea['boundary']
 }
 
 export interface ScreeningArea {

@@ -27,5 +27,61 @@ jobs:
       - run: npm test
       - run: npm run verify:architecture
       - run: npm run build
+      - name: Install uv
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: true
+          working-directory: v2
+      - name: Verify V2 backend and ingestion
+        working-directory: v2
+        run: |
+          uv lock --check
+          uv sync --locked --extra dev
+          uv run ruff check landlens_v2 tests
+          uv run ruff format --check landlens_v2 tests
+          uv run python -m compileall -q landlens_v2 tests
+          uv run pytest
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
+
+  v2-postgis-migrations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_DB: landlens
+          POSTGRES_USER: landlens
+          POSTGRES_PASSWORD: landlens
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U landlens -d landlens"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install uv
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: true
+          working-directory: v2
+      - name: Apply canonical PostGIS migrations in order
+        run: |
+          for migration in v2/migrations/*.sql; do
+            docker exec -i "${{ job.services.postgres.id }}" psql -v ON_ERROR_STOP=1 -U landlens -d landlens < "$migration"
+          done
+      - name: Verify PostGIS schema and indexes
+        run: |
+          docker exec "${{ job.services.postgres.id }}" psql -v ON_ERROR_STOP=1 -U landlens -d landlens -c "SELECT postgis_full_version();"
+          docker exec "${{ job.services.postgres.id }}" psql -v ON_ERROR_STOP=1 -U landlens -d landlens -c "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public';"
+          docker exec "${{ job.services.postgres.id }}" psql -v ON_ERROR_STOP=1 -U landlens -d landlens -c "SELECT indexname FROM pg_indexes WHERE indexname IN ('ix_parcel_identifier_trgm','ix_parcel_snapshot_address_trgm','ix_spatial_feature_geography') ORDER BY indexname;"
+      - name: Exercise migrated ORM and core PostGIS semantics
+        working-directory: v2
+        env:
+          LANDLENS_TEST_DATABASE_URL: postgresql+asyncpg://landlens:landlens@localhost:5432/landlens
+        run: |
+          uv sync --locked --extra dev
+          uv run pytest tests/test_postgis_runtime.py

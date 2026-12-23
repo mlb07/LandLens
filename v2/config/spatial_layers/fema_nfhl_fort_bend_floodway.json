@@ -1,0 +1,50 @@
+{
+  "adapter_key": "us.fema.nfhl.fort_bend.floodway",
+  "adapter_version": "1.1.0",
+  "dataset_key": "fema_nfhl_fort_bend_floodway",
+  "dataset_name": "National Flood Hazard Layer — Fort Bend Regulatory Floodway",
+  "publisher": "Federal Emergency Management Agency",
+  "source_url": "https://hazards.fema.gov/arcgis/rest/services/public/NFHL/MapServer/28",
+  "license": "U.S. federal public data; verify current FEMA terms and metadata at acquisition time",
+  "coverage": {"country": "US", "state_codes": ["TX"], "county_fips": ["48157"]},
+  "coverage_complete": false,
+  "update_cadence": "publisher-maintained; acquire and record an explicit effective date",
+  "limitations": [
+    "Preliminary screening evidence only; the effective FIRM and FEMA products control.",
+    "The acquisition must filter DFIRM_ID='48157C' AND ZONE_SUBTY='FLOODWAY' and be validated as complete before coverage_complete may be asserted.",
+    "A mapped floodway intersection is a fatal-flaw review trigger, not an engineering conclusion.",
+    "The configured WGS84 envelope and 0.02 degree tolerance are a wrong-county preflight guard, not a county boundary or completeness proof."
+  ],
+  "layer_key": "fema.nfhl.fort_bend.floodway",
+  "layer_name": "FEMA regulatory floodway",
+  "category": "constraint",
+  "metric_key": "floodway_percent",
+  "evidence_domain": "constraints",
+  "evidence_class": "authoritative",
+  "is_constraint": true,
+  "expected_for_residential": true,
+  "freshness_days": 365,
+  "constraint_threshold": {"operator": "intersects", "reject_at_or_above_percent": 0.01},
+  "unit": "percent",
+  "value_field": null,
+  "aggregation": "overlap_percent",
+  "source_key_fields": ["FLD_AR_ID"],
+  "retained_fields": ["FLD_AR_ID", "DFIRM_ID", "FLD_ZONE", "ZONE_SUBTY", "SFHA_TF", "SOURCE_CIT"],
+  "source_contract": {
+    "manifest_required": true,
+    "manifest_kinds": ["arcgis_acquisition"],
+    "source_urls": ["https://hazards.fema.gov/arcgis/rest/services/public/NFHL/MapServer/28"],
+    "arcgis_layer_url": "https://hazards.fema.gov/arcgis/rest/services/public/NFHL/MapServer/28",
+    "arcgis_where": "DFIRM_ID='48157C' AND ZONE_SUBTY='FLOODWAY'",
+    "required_fields": ["FLD_AR_ID", "DFIRM_ID", "FLD_ZONE", "ZONE_SUBTY", "SFHA_TF", "SOURCE_CIT"],
+    "record_equalities": {"DFIRM_ID": "48157C", "ZONE_SUBTY": "FLOODWAY"},
+    "expected_geometry_types": ["polygon"],
+    "geography": {
+      "country": "US", "state_code": "TX", "county_fips": "48157",
+      "wgs84_bounds": [-96.10, 29.25, -95.41, 29.80], "tolerance_degrees": 0.02
+    }
+  },
+  "source_crs_fallback": null,
+  "output_crs": "EPSG:4326",
+  "allowed_geometry_types": ["Polygon", "MultiPolygon"]
+}

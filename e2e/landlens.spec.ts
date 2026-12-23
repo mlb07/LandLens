@@ -16,7 +16,7 @@ test.beforeEach(async ({ page }, testInfo) => {
       }
       return route.fulfill({
         contentType: 'application/json',
-        body: JSON.stringify({ records: Array.from(records.values()), ownerFingerprint: 'e2e-owner' }),
+        body: JSON.stringify({ records: Array.from(records.values()), ownerFingerprint: '0123456789abcdef' }),
       })
     }
     const siteId = url.pathname.match(/^\/api\/sites\/([^/]+)$/)?.[1]
@@ -78,6 +78,22 @@ test.beforeEach(async ({ page }, testInfo) => {
     if (parsed.hostname === 'nominatim.openstreetmap.org') {
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify([{ display_name: '101 Main Street, Austin, Texas, United States', lat: '30.2672', lon: '-97.7431' }]) })
     }
+    if (parsed.hostname === 'tigerweb.geo.census.gov' && parsed.pathname.endsWith('/PUMA_TAD_TAZ_UGA_ZCTA/MapServer/1/query')) {
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({
+        type: 'FeatureCollection',
+        features: [{ type: 'Feature', properties: { GEOID: '77441', CENTLAT: '+29.6954945', CENTLON: '-095.9089370' }, geometry: null }],
+      }) })
+    }
+    if (parsed.hostname === 'tigerweb.geo.census.gov' && parsed.pathname.endsWith('/State_County/MapServer/1/query')) {
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({
+        type: 'FeatureCollection',
+        features: [{
+          type: 'Feature',
+          properties: { GEOID: '48157', STATE: '48', COUNTY: '157', NAME: 'Fort Bend County' },
+          geometry: { type: 'Polygon', coordinates: [[[-96.1, 29.25], [-95.41, 29.25], [-95.41, 29.8], [-96.1, 29.8], [-96.1, 29.25]]] },
+        }],
+      }) })
+    }
     // Map tiles are visual-only for this workflow; every data provider gets a
     // safe empty response so the test exercises the UI, not live API uptime.
     if (/tile\.openstreetmap\.org/.test(url)) return route.abort()
@@ -125,6 +141,36 @@ test('saves a site, compares it, and opens its report', async ({ page }) => {
   await expect(page.getByText('Lot 7 Block A', { exact: true })).toBeVisible()
 })
 
+test('keeps Austin setbacks when a delayed parcel overlay finishes', async ({ page }) => {
+  const floodRequest = Promise.withResolvers<void>()
+  const releaseFlood = Promise.withResolvers<void>()
+  await page.route('https://hazards.fema.gov/**', async (route) => {
+    const params = new URL(route.request().url()).searchParams
+    if (params.get('geometryType') !== 'esriGeometryPolygon') return route.fallback()
+    floodRequest.resolve()
+    await releaseFlood.promise
+    await route.fulfill({ json: { features: [] } })
+  })
+
+  try {
+    await page.goto('/')
+    await page.getByRole('textbox', { name: 'Search Texas location' }).fill('101 Main Street')
+    await page.getByRole('button', { name: 'Search', exact: true }).click()
+    await page.getByRole('button', { name: /101 Main Street, Austin/i }).click()
+    await floodRequest.promise
+
+    const screeningNote = page.locator('.point-screen-note')
+    const loading = page.getByText(/Running parcel-wide flood/)
+    await expect(loading).toBeVisible()
+    await expect(screeningNote).toContainText('Setbacks use mapped jurisdiction base-district values')
+    releaseFlood.resolve()
+    await expect(loading).toHaveCount(0)
+    await expect(screeningNote).toContainText('Setbacks use mapped jurisdiction base-district values')
+  } finally {
+    releaseFlood.resolve()
+  }
+})
+
 test('anonymous visitors can save a portfolio on their device', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByRole('button', { name: /On-device portfolio/i })).toBeVisible()
@@ -142,4 +188,24 @@ test('anonymous visitors can save a portfolio on their device', async ({ page })
 
   await page.getByRole('button', { name: /Saved sites/i }).click()
   await expect(page.locator('.site-name-cell').filter({ hasText: 'Anonymous screening tract' })).toBeVisible()
+})
+
+test('a ZIP outlines its county before the user chooses a parcel', async ({ page }) => {
+  const parcelLookups: string[] = []
+  page.on('request', (request) => {
+    if (request.url().includes('/parcels/at?')) parcelLookups.push(request.url())
+  })
+
+  await page.goto('/')
+  await page.getByRole('textbox', { name: 'Search Texas location' }).fill('77441')
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+
+  await expect(page.locator('.area-map-status')).toContainText('Fort Bend County')
+  await expect(page.locator('.map-site-strip')).toContainText('Exploring ZIP 77441')
+  await expect(page.locator('.map-site-strip')).toContainText('Zoom in and click the exact parcel')
+  await expect(page.getByRole('tab', { name: 'Analysis' })).toBeDisabled()
+  expect(parcelLookups).toHaveLength(0)
+
+  await page.locator('.main-map').click({ position: { x: 420, y: 300 } })
+  await expect(page.locator('.map-site-strip')).toContainText('Selected site')
 })

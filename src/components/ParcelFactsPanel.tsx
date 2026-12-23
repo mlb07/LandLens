@@ -101,14 +101,29 @@ function getParcelFactRows(facts?: ParcelFacts): ParcelFactRow[] {
   return candidates.filter((row): row is ParcelFactRow => row !== undefined)
 }
 
+export function ParcelArtifactLineage({ provenance }: { provenance?: DataProvenance }) {
+  if (!provenance?.artifacts?.length) return null
+  return <div className="parcel-artifact-lineage" aria-label="Canonical parcel artifact lineage">
+    {provenance.artifacts.slice(0, 8).map((artifact) => {
+      const displayedFields = artifact.contributedFields.slice(0, 24)
+      return <div className="parcel-artifact" key={`${artifact.role}:${artifact.checksumSha256}`}>
+        <div><strong>{artifact.role === 'geometry' ? 'Geometry artifact' : 'Attributes artifact'}</strong>{artifact.sourceUrl && <a href={artifact.sourceUrl} target="_blank" rel="noreferrer" aria-label={`Open ${artifact.role} artifact public source`}><ExternalLink size={10} /> Public source</a>}</div>
+        <span>{artifact.effectiveDate ? `Effective ${artifact.effectiveDate}` : 'Effective date not published'}</span>
+        <code>SHA-256 {artifact.checksumSha256}</code>
+        <span>{displayedFields.length ? `Contributed fields: ${displayedFields.join(', ')}${artifact.contributedFields.length > displayedFields.length ? ` (+${artifact.contributedFields.length - displayedFields.length} more)` : ''}` : 'No contributed fields were published.'}</span>
+      </div>
+    })}
+  </div>
+}
+
 export function ParcelFactsPanel({ facts, provenance, compact = false, showHeading = true }: { facts?: ParcelFacts; provenance?: DataProvenance; compact?: boolean; showHeading?: boolean }) {
   const allRows = getParcelFactRows(facts)
-  if (!allRows.length) return null
+  if (!allRows.length && !provenance) return null
   const rows = compact ? allRows.slice(0, 6) : allRows
   const groups = Array.from(new Set(rows.map((row) => row.group)))
   return (
     <section className={`parcel-facts-card ${compact ? 'compact' : ''}`}>
-      {showHeading && <div className="parcel-facts-heading"><div><Database size={15} /><span>Official parcel facts</span><em>{allRows.length} fields</em></div><p>Public assessor/GIS attributes. Values can lag the current market and are not appraisals, title evidence, surveys, or utility commitments.</p></div>}
+      {showHeading && <div className="parcel-facts-heading"><div><Database size={15} /><span>{allRows.length ? 'Official parcel facts' : 'Official parcel provenance'}</span><em>{allRows.length ? `${allRows.length} fields` : `${provenance?.artifacts?.length ?? 0} artifacts`}</em></div><p>Public assessor/GIS attributes and immutable import lineage. Values can lag the current market and are not appraisals, title evidence, surveys, or utility commitments.</p></div>}
       {groups.map((group) => (
         <div className="parcel-facts-group" key={group}><h3>{group}</h3><dl>{rows.filter((row) => row.group === group).map((row) => <div key={row.key}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}</dl></div>
       ))}
@@ -116,6 +131,7 @@ export function ParcelFactsPanel({ facts, provenance, compact = false, showHeadi
         {facts?.recordUrl && <a href={facts.recordUrl} target="_blank" rel="noreferrer"><ExternalLink size={11} /> Open assessor record</a>}
         {provenance && <span>Source: {provenance.source}{provenance.vintage ? ` · ${provenance.vintage}` : ''}</span>}
       </div>
+      <ParcelArtifactLineage provenance={provenance} />
     </section>
   )
 }

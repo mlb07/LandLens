@@ -1,0 +1,64 @@
+{
+  "catalog_version": "1.0.0",
+  "generated_on": "2026-08-12",
+  "canonical_model": "national parcel/source/snapshot model",
+  "ownership_policy": "excluded_pending_legal_privacy_approval",
+  "counties": [
+    {
+      "county_fips": "48157",
+      "county_name": "Fort Bend",
+      "state_code": "TX",
+      "status": "adapter_available",
+      "adapter_path": "county_adapters/fort_bend_tx.json",
+      "acquisition": "official_download",
+      "authoritative_source": "https://www.fbcad.org/gis-data/",
+      "verified_on": "2026-08-12",
+      "notes": "Official preliminary, certified, and historical bulk releases are published by FBCAD."
+    },
+    {
+      "county_fips": "48201",
+      "county_name": "Harris",
+      "state_code": "TX",
+      "status": "adapter_available",
+      "adapter_path": "county_adapters/harris_tx.json",
+      "acquisition": "arcgis_rest_or_official_download",
+      "authoritative_source": "https://www.gis.hctx.net/arcgis/rest/services/HCAD/Parcels/MapServer/0",
+      "source_information": "https://hcad.org/assets/uploads/pdf/GIS-ReadMe.pdf",
+      "verified_on": "2026-08-12",
+      "notes": "Official Harris County service credits HCAD. Acquire the county layer, then select western Harris downstream; do not encode subcounty geography in canonical identity."
+    },
+    {
+      "county_fips": "48039",
+      "county_name": "Brazoria",
+      "state_code": "TX",
+      "status": "blocked_field_contract",
+      "adapter_path": null,
+      "acquisition": "official_download_available",
+      "authoritative_source": "https://brazoriacad.org/public-gis-and-property-data-downloads/",
+      "verified_on": "2026-08-12",
+      "blocker": "BCAD publishes monthly parcel shapefiles, but the current public page does not publish a stable machine-readable parcel field schema. Inspect a downloaded release and document identifier/join fields before enabling an adapter."
+    },
+    {
+      "county_fips": "48339",
+      "county_name": "Montgomery",
+      "state_code": "TX",
+      "status": "blocked_authority_and_field_contract",
+      "adapter_path": null,
+      "acquisition": "candidate_arcgis_item_requires_confirmation",
+      "authoritative_source": "https://mcad-tx.org/",
+      "verified_on": "2026-08-12",
+      "blocker": "A public ArcGIS item claims monthly MCAD-derived parcel data, but an authoritative MCAD publication, permitted-use statement, and stable field contract were not verified."
+    },
+    {
+      "county_fips": "48473",
+      "county_name": "Waller",
+      "state_code": "TX",
+      "status": "blocked_authoritative_source",
+      "adapter_path": null,
+      "acquisition": "candidate_vendor_map_requires_confirmation",
+      "authoritative_source": "https://www.co.waller.tx.us/page/GIS%20Page",
+      "verified_on": "2026-08-12",
+      "blocker": "The official county portal does not identify an authoritative parcel download. A vendor-hosted map exposes parcel fields, but publication authority, freshness, and permitted bulk use were not established."
+    }
+  ]
+}

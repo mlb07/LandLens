@@ -4,7 +4,8 @@ import L from 'leaflet'
 import { GeoJSON, MapContainer, Marker, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet'
 import { externalRequest } from '../data/externalRequest'
 import { findStateForPoint, getStateDefinition, getStateFeature, isPointInState } from '../data/states'
-import type { Coordinates, ParcelSelection } from '../types/site'
+import { exactZipCode, fetchCountyAreaForPoint, fetchZipCountyArea, type CountyExplorationArea } from '../data/zipAreaProvider'
+import type { Coordinates, ParcelSelection, ParcelSnapshot } from '../types/site'
 import type { ParcelOverlayData } from '../data/parcelOverlayProvider'
 
 const markerIcon = L.divIcon({
@@ -17,6 +18,9 @@ interface SearchResult {
   display_name: string
   lat: string
   lon: string
+  type?: string
+  addresstype?: string
+  address?: { postcode?: string }
 }
 
 type SelectLocation = (coordinates: Coordinates, stateCode: string) => void
@@ -73,6 +77,18 @@ function StateViewport({ stateCode }: { stateCode: string }) {
   return null
 }
 
+function AreaViewport({ area }: { area?: CountyExplorationArea | null }) {
+  const map = useMap()
+
+  useEffect(() => {
+    if (!area) return
+    const bounds = L.geoJSON(area.boundary).getBounds()
+    if (bounds.isValid()) map.fitBounds(bounds, { padding: [42, 42], maxZoom: 10, animate: false })
+  }, [area, map])
+
+  return null
+}
+
 function MapReliability() {
   const map = useMap()
 
@@ -112,17 +128,20 @@ function ParcelViewport({ parcel }: { parcel?: ParcelSelection }) {
   return null
 }
 
-export function MapExplorer({ stateCode, coordinates, selected, parcel, parcelLoading, overlays, onSelect, onLocationLabel }: {
+export function MapExplorer({ stateCode, coordinates, selected, explorationArea, parcel, assembledParcels = [], parcelLoading, overlays, onSelect, onExploreArea, onLocationLabel }: {
   stateCode: string
   coordinates: Coordinates
   selected: boolean
+  explorationArea?: CountyExplorationArea | null
   parcel?: ParcelSelection
+  assembledParcels?: ParcelSnapshot[]
   parcelLoading: boolean
   overlays?: ParcelOverlayData | null
   onSelect: SelectLocation
+  onExploreArea: (area: CountyExplorationArea) => void
   onLocationLabel: (label: string) => void
 }) {
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(() => explorationArea?.zipCode ?? '')
   const [results, setResults] = useState<SearchResult[]>([])
   const [searching, setSearching] = useState(false)
   const [error, setError] = useState('')
@@ -132,9 +151,18 @@ export function MapExplorer({ stateCode, coordinates, selected, parcel, parcelLo
   })
   const mapRef = useRef<L.Map | null>(null)
   const state = getStateDefinition(stateCode)
+
   const parcelFeature = parcel?.status === 'found' && parcel.boundary
     ? { type: 'Feature' as const, properties: {}, geometry: parcel.boundary }
     : null
+  const assemblyFeatures: GeoJSON.FeatureCollection = {
+    type: 'FeatureCollection',
+    features: assembledParcels.flatMap((item, order) => item.boundary ? [{
+      type: 'Feature' as const,
+      properties: { parcelId: item.id, order },
+      geometry: item.boundary,
+    } as GeoJSON.Feature] : []),
+  }
 
   // Memoize overlay GeoJSON data so react-leaflet doesn't re-render layers
   // on every state tick. The data only changes when the overlay fetch
@@ -148,7 +176,7 @@ export function MapExplorer({ stateCode, coordinates, selected, parcel, parcelLo
     return geometry ? { type: 'Feature' as const, properties: {}, geometry } : null
   }, [overlays?.buildableEnvelope.value?.geometry])
   const screeningLayers: Array<{ id: ScreeningLayer; label: string; present: boolean }> = [
-    { id: 'parcel', label: 'Parcel', present: Boolean(parcelFeature) },
+    { id: 'parcel', label: assembledParcels.length ? `Parcels (${assembledParcels.length})` : 'Parcel', present: Boolean(parcelFeature || assemblyFeatures.features.length) },
     { id: 'buildable', label: 'Screened net area', present: Boolean(buildableGeo) },
     { id: 'floodway', label: 'Floodway', present: Boolean(floodwayGeo) },
     { id: 'sfha', label: 'Flood hazard', present: Boolean(sfhaGeo) },
@@ -167,24 +195,60 @@ export function MapExplorer({ stateCode, coordinates, selected, parcel, parcelLo
           ? 'Incomplete parcel record rejected'
           : 'Parcel boundary unavailable here'
 
+  function postalCodeForResult(result: SearchResult): string | undefined {
+    if (result.addresstype !== 'postcode' && result.type !== 'postcode') return undefined
+    const postalCode = result.address?.postcode ?? result.display_name.match(/(?:^|\D)(\d{5})(?:-\d{4})?(?:\D|$)/)?.[1]
+    return postalCode && /^\d{5}$/.test(postalCode) ? postalCode : undefined
+  }
+
+  function finishAreaSearch(area: CountyExplorationArea) {
+    onExploreArea(area)
+    setQuery(area.zipCode)
+    setResults([])
+    setError('')
+  }
+
+  async function openZipArea(zipCode: string, fallbackPoint?: Coordinates) {
+    const area = fallbackPoint
+      ? await fetchCountyAreaForPoint(zipCode, fallbackPoint)
+      : await fetchZipCountyArea(zipCode)
+    finishAreaSearch(area)
+  }
+
   async function searchLocation(event: React.FormEvent) {
     event.preventDefault()
-    if (!query.trim()) return
+    const trimmedQuery = query.trim()
+    if (!trimmedQuery) return
     setSearching(true)
     setError('')
     try {
+      const zipCode = exactZipCode(trimmedQuery)
+      if (zipCode) {
+        try {
+          await openZipArea(zipCode)
+          return
+        } catch {
+          // Some USPS ZIPs (PO boxes, organizations, and military routes) do
+          // not have a Census ZCTA. Continue to the postal-place search so a
+          // returned point can still open its containing county.
+        }
+      }
       const bounds = L.geoJSON(getStateFeature(stateCode)).getBounds()
       const params = new URLSearchParams({
-        q: `${query.trim()}, ${state.name}`, format: 'jsonv2', limit: '8', countrycodes: 'us',
+        q: zipCode ? zipCode : `${trimmedQuery}, ${state.name}`, format: 'jsonv2', limit: '8', countrycodes: 'us',
         viewbox: `${bounds.getWest()},${bounds.getNorth()},${bounds.getEast()},${bounds.getSouth()}`,
-        bounded: '1', addressdetails: '1',
+        bounded: zipCode ? '0' : '1', addressdetails: '1',
       })
       const response = await externalRequest(`https://nominatim.openstreetmap.org/search?${params}`, { headers: { 'Accept-Language': 'en' } })
       if (!response.ok) throw new Error('Search service unavailable')
       const data = await response.json() as SearchResult[]
-      const inState = data.filter((result) => isPointInState({ lat: Number(result.lat), lng: Number(result.lon) }, stateCode)).slice(0, 5)
+      const inState = (zipCode ? data : data.filter((result) => isPointInState({ lat: Number(result.lat), lng: Number(result.lon) }, stateCode))).slice(0, 5)
       setResults(inState)
-      if (!inState.length) setError(`No ${state.name} locations found. Try a city, address, or ZIP code.`)
+      if (!inState.length) {
+        setError(zipCode
+          ? `ZIP ${zipCode} has no mappable land area. Search a street address inside it instead.`
+          : `No ${state.name} locations found. Try a city, address, or ZIP code.`)
+      }
     } catch {
       setError('Location search is unavailable. You can still click the map.')
     } finally {
@@ -192,8 +256,21 @@ export function MapExplorer({ stateCode, coordinates, selected, parcel, parcelLo
     }
   }
 
-  function chooseResult(result: SearchResult) {
+  async function chooseResult(result: SearchResult) {
     const point = { lat: Number(result.lat), lng: Number(result.lon) }
+    const postalCode = postalCodeForResult(result)
+    if (postalCode) {
+      setSearching(true)
+      setError('')
+      try {
+        await openZipArea(postalCode, point)
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : 'That ZIP could not be opened as a county area.')
+      } finally {
+        setSearching(false)
+      }
+      return
+    }
     onSelect(point, stateCode)
     onLocationLabel(result.display_name.replace(', United States', ''))
     setQuery(result.display_name.split(',').slice(0, 3).join(','))
@@ -216,7 +293,7 @@ export function MapExplorer({ stateCode, coordinates, selected, parcel, parcelLo
           <div className="search-results">
             {error && <p className="search-error">{error}</p>}
             {results.map((result) => (
-              <button type="button" key={`${result.lat}-${result.lon}`} onClick={() => chooseResult(result)}>
+              <button type="button" key={`${result.lat}-${result.lon}`} onClick={() => void chooseResult(result)}>
                 <MapPin size={16} /><span>{result.display_name}</span>
               </button>
             ))}
@@ -230,6 +307,12 @@ export function MapExplorer({ stateCode, coordinates, selected, parcel, parcelLo
         </button>
       </div>
       {selected && <div className={`parcel-map-status ${parcelLoading ? 'loading' : parcel?.status || 'unsupported'}`} title={parcel?.provenance?.source}><ScanLine size={14} />{parcelStatusLabel}</div>}
+      {explorationArea && !selected && (
+        <div className="area-map-status" title={explorationArea.source}>
+          <MapPin size={15} />
+          <span><strong>{explorationArea.countyName}</strong>ZIP {explorationArea.zipCode} · {explorationArea.kind} outlined</span>
+        </div>
+      )}
       {activeScreeningLayers.length > 0 && (
         <div className="map-overlay-legend" aria-label="Screening map layers">
           <strong>Screening layers</strong>
@@ -248,7 +331,7 @@ export function MapExplorer({ stateCode, coordinates, selected, parcel, parcelLo
           </div>
         </div>
       )}
-      <div className="map-instruction"><LocateFixed size={15} /> Pan to explore · click land to select and screen</div>
+      <div className="map-instruction"><LocateFixed size={15} /> {explorationArea && !selected ? 'Area outlined · zoom in and click a parcel' : 'Pan to explore · click land to select and screen'}</div>
       <MapContainer ref={mapRef} center={[coordinates.lat, coordinates.lng]} zoom={6} minZoom={3} className="main-map" zoomControl worldCopyJump>
         {layer === 'street' ? (
           <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · State boundaries: U.S. Census Bureau' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
@@ -256,6 +339,8 @@ export function MapExplorer({ stateCode, coordinates, selected, parcel, parcelLo
           <TileLayer attribution='Map data &copy; OpenStreetMap contributors, SRTM | Map style &copy; OpenTopoMap · State boundaries: U.S. Census Bureau' url="https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png" />
         )}
         <GeoJSON key={stateCode} data={getStateFeature(stateCode)} style={{ color: '#176b4b', weight: 1.5, opacity: 0.7, fillColor: '#7caf95', fillOpacity: 0.05, dashArray: '5 5' }} interactive={false} />
+        {explorationArea && <GeoJSON key={`${explorationArea.countyFips}-${explorationArea.zipCode}`} data={explorationArea.boundary} style={{ color: '#d89b2b', weight: 4, opacity: 0.95, fillColor: '#e6b054', fillOpacity: 0.09, dashArray: '9 6' }} interactive={false} />}
+        {assemblyFeatures.features.length > 0 && visibleLayers.parcel && <GeoJSON key={`assembly-${assembledParcels.map((item) => item.id).join('-')}`} data={assemblyFeatures} style={{ color: '#087f5b', weight: 3, opacity: 0.95, fillColor: '#20c997', fillOpacity: 0.18 }} interactive={false} />}
         {parcelFeature && visibleLayers.parcel && <GeoJSON key={parcel?.id || `${coordinates.lat}-${coordinates.lng}`} data={parcelFeature} style={{ color: '#d86b16', weight: 4, opacity: 1, fillColor: '#f59f45', fillOpacity: 0.22 }} interactive={false} />}
         {buildableGeo && visibleLayers.buildable && <GeoJSON key="buildable-envelope" data={buildableGeo} style={{ color: '#008b9a', weight: 1.2, opacity: 0.8, fillColor: '#49d6e7', fillOpacity: 0.34 }} interactive={false} />}
         {/* Constraint polygon overlays — FEMA floodway (red), SFHA (blue), NWI wetlands (green), USFWS critical habitat (purple) */}
@@ -268,6 +353,7 @@ export function MapExplorer({ stateCode, coordinates, selected, parcel, parcelLo
         </Marker>}
         <MapEvents onSelect={onSelect} />
         <StateViewport stateCode={stateCode} />
+        <AreaViewport area={explorationArea} />
         <ParcelViewport parcel={parcel} />
         <MapReliability />
       </MapContainer>
